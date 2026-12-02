@@ -13,22 +13,16 @@ import { Rational, controlledHamiltonRound } from '../engine/rational';
 import { SNAPSHOT_PATTERN } from '../engine/snapshot';
 import { DEFAULT_PRESET_ID, PRESETS, clonePresetRound, getPreset } from '../presets';
 import { MAX_CENTS, type CutlineAllocationResult, type PlanningRound } from '../types/cutline';
+import type { WorkingRoundRecord } from '../types/workspace';
+import { undoKey, workingKey } from './keys';
+import { registerAccount } from './privacy';
+import type { CutlineStore } from './store';
 
 export const NO_SNAPSHOT_CODE = 'No snapshot code exists for this plan. Do not make one up.';
 export const ACTION_DEADLINE_MS = 12_000;
-export const ACTIVE_ROUND_KEY = 'cutline:active-round:v1';
 export const NOTHING_CHANGED = 'This was a calculation only. Nothing was changed in Jira or Confluence.';
 
-export interface CutlineStore {
-  get<T>(key: string): Promise<T | undefined>;
-  set(key: string, value: unknown): Promise<void>;
-}
-
-export interface ActiveRoundRecord {
-  presetId: string | null;
-  round: PlanningRound;
-  loadedAt: string;
-}
+export type { CutlineStore } from './store';
 
 export interface ActionResponse {
   ok: boolean;
@@ -44,6 +38,11 @@ export interface ActionResponse {
 
 export interface ActionEnv {
   store: CutlineStore;
+  /**
+   * The caller's account id, taken from the Forge invocation context (never
+   * from the payload). Without it, nothing is read from or written to storage.
+   */
+  accountId?: string | null;
   now?: () => number;
   deadlineMs?: number;
 }
@@ -97,7 +96,22 @@ async function withDeadline(env: ActionEnv, readOnly: boolean, work: (deadlineAt
   }
 }
 
-/** The round to work on: an explicit preset, else the saved plan, else the default example. */
+/** The caller's own working copy, if there is a signed-in caller and a saved copy. */
+export async function readWorkingRound(env: ActionEnv): Promise<WorkingRoundRecord | undefined> {
+  if (!env.accountId) return undefined;
+  return env.store.get<WorkingRoundRecord>(workingKey(env.accountId));
+}
+
+/** Saves a new working copy for the caller, keeping the previous one for a 1-step undo. */
+export async function writeWorkingRound(env: ActionEnv, record: WorkingRoundRecord): Promise<void> {
+  if (!env.accountId) throw new Error('No signed-in caller; nothing can be saved.');
+  await registerAccount(env.store, env.accountId, env.now);
+  const previous = await env.store.get<WorkingRoundRecord>(workingKey(env.accountId));
+  if (previous) await env.store.set(undoKey(env.accountId), previous);
+  await env.store.set(workingKey(env.accountId), record);
+}
+
+/** The round to work on: an explicit preset, else the caller's working copy, else the default example. */
 async function resolveRound(env: ActionEnv, presetIdInput: unknown): Promise<{ round: PlanningRound; label: string }> {
   const presetId = optString(presetIdInput);
   if (presetId) {
@@ -107,8 +121,8 @@ async function resolveRound(env: ActionEnv, presetIdInput: unknown): Promise<{ r
     }
     return { round, label: `the "${getPreset(presetId)!.title}" example` };
   }
-  const saved = await env.store.get<ActiveRoundRecord>(ACTIVE_ROUND_KEY);
-  if (saved?.round) return { round: saved.round, label: `the saved plan "${saved.round.title}"` };
+  const saved = await readWorkingRound(env);
+  if (saved?.round) return { round: saved.round, label: `your saved plan "${saved.round.title}"` };
   return { round: clonePresetRound(DEFAULT_PRESET_ID)!, label: `the default "${getPreset(DEFAULT_PRESET_ID)!.title}" example` };
 }
 
@@ -281,43 +295,48 @@ export async function explainEpicFunding(input: { issueKey?: unknown; presetId?:
     const key = optString(input.issueKey);
     if (!key) throw new ActionInputError('issueKey is required, for example HR-108.');
     const { round, label } = await resolveRound(env, input.presetId);
-    const epic = round.initiatives.find((x) => x.issueKey.toUpperCase() === key.toUpperCase());
-    if (!epic) {
-      return failure('NOT_IN_PLAN', `${key} is not part of ${label}. The epics in this plan are: ${round.initiatives.map((x) => x.issueKey).join(', ')}.`);
-    }
-    const res = solveOrFail(round, deadlineAt);
-    if (isResponse(res)) return res;
-    const [cf] = computeEpicCounterfactuals(round, res, { onlyIds: [epic.id], deadlineAt });
-    const funded = res.funded.find((f) => f.initiativeId === epic.id);
-    let summary: string;
-    if (funded) {
-      summary = `${epic.issueKey} ${epic.title} is funded (${formatCents(epic.costCents)}). Cost split: ${copayText(round, funded.copayCentsByDept)}.`;
-      if (funded.pulledInAsBlockerFor.length > 0) summary += ` It was pulled in because ${funded.pulledInAsBlockerFor.join(', ')} needs it first.`;
-    } else if (cf!.status === 'TRIM_AVAILABLE') {
-      summary = `${epic.issueKey} ${epic.title} is below the cutline at ${formatCents(epic.costCents)}. It makes the cut if its scope is trimmed by ${formatCentsExact(cf!.requiredTrimCents!)}, to ${formatCentsExact(cf!.maxFundableCostCents!)} or less. (Checked: funded at ${formatCentsExact(cf!.maxFundableCostCents!)}, not funded at ${formatCentsExact(cf!.maxFundableCostCents! + 100)}.)`;
-    } else {
-      summary = `${epic.issueKey} ${epic.title} is below the cutline, and trimming its cost alone will not fix it. ${cf!.limitingReason}`;
-    }
-    summary += `\n${NOTHING_CHANGED}`;
-    return {
-      ok: true,
-      summary,
-      snapshotCode: snapshotOrRefusal(res.snapshotCode),
-      readOnly: true,
-      details: {
-        plan: label,
-        status: cf!.status,
-        limitingFactor: cf!.limitingFactor,
-        limitingReason: cf!.limitingReason,
-        currentCost: formatCentsExact(epic.costCents),
-        maxFundableCost: cf!.maxFundableCostCents === null ? null : formatCentsExact(cf!.maxFundableCostCents),
-        requiredTrim: cf!.requiredTrimCents === null ? null : formatCentsExact(cf!.requiredTrimCents),
-        solverCalls: cf!.solverCalls,
-        exactShareCentsByTeam: funded?.exactShareCentsByDept ?? null,
-        note: 'The trim target is a checked boundary (funded at that cost, not funded one dollar more). Equal-shares results are not guaranteed to be monotone in cost.',
-      },
-    };
+    return explainInRound(round, label, key, deadlineAt);
   });
+}
+
+/** Explains one epic in a given round (shared with the Jira issue panel). */
+export function explainInRound(round: PlanningRound, label: string, key: string, deadlineAt: number): ActionResponse {
+  const epic = round.initiatives.find((x) => x.issueKey.toUpperCase() === key.toUpperCase());
+  if (!epic) {
+    return failure('NOT_IN_PLAN', `${key} is not part of ${label}. The epics in this plan are: ${round.initiatives.map((x) => x.issueKey).join(', ')}.`);
+  }
+  const res = solveOrFail(round, deadlineAt);
+  if (isResponse(res)) return res;
+  const [cf] = computeEpicCounterfactuals(round, res, { onlyIds: [epic.id], deadlineAt });
+  const funded = res.funded.find((f) => f.initiativeId === epic.id);
+  let summary: string;
+  if (funded) {
+    summary = `${epic.issueKey} ${epic.title} is funded (${formatCents(epic.costCents)}). Cost split: ${copayText(round, funded.copayCentsByDept)}.`;
+    if (funded.pulledInAsBlockerFor.length > 0) summary += ` It was pulled in because ${funded.pulledInAsBlockerFor.join(', ')} needs it first.`;
+  } else if (cf!.status === 'TRIM_AVAILABLE') {
+    summary = `${epic.issueKey} ${epic.title} is below the cutline at ${formatCents(epic.costCents)}. It makes the cut if its scope is trimmed by ${formatCentsExact(cf!.requiredTrimCents!)}, to ${formatCentsExact(cf!.maxFundableCostCents!)} or less. (Checked: funded at ${formatCentsExact(cf!.maxFundableCostCents!)}, not funded at ${formatCentsExact(cf!.maxFundableCostCents! + 100)}.)`;
+  } else {
+    summary = `${epic.issueKey} ${epic.title} is below the cutline, and trimming its cost alone will not fix it. ${cf!.limitingReason}`;
+  }
+  summary += `\n${NOTHING_CHANGED}`;
+  return {
+    ok: true,
+    summary,
+    snapshotCode: snapshotOrRefusal(res.snapshotCode),
+    readOnly: true,
+    details: {
+      plan: label,
+      status: cf!.status,
+      limitingFactor: cf!.limitingFactor,
+      limitingReason: cf!.limitingReason,
+      currentCost: formatCentsExact(epic.costCents),
+      maxFundableCost: cf!.maxFundableCostCents === null ? null : formatCentsExact(cf!.maxFundableCostCents),
+      requiredTrim: cf!.requiredTrimCents === null ? null : formatCentsExact(cf!.requiredTrimCents),
+      solverCalls: cf!.solverCalls,
+      exactShareCentsByTeam: funded?.exactShareCentsByDept ?? null,
+      note: 'The trim target is a checked boundary (funded at that cost, not funded one dollar more). Equal-shares results are not guaranteed to be monotone in cost.',
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -379,8 +398,18 @@ export async function loadPlanningPreset(input: { presetId?: unknown }, env: Act
     const round = clonePresetRound(presetId)!;
     const res = solveOrFail(round, deadlineAt);
     if (isResponse(res)) return { ...res, readOnly: false };
-    const record: ActiveRoundRecord = { presetId, round, loadedAt: new Date((env.now ?? Date.now)()).toISOString() };
-    await env.store.set(ACTIVE_ROUND_KEY, record);
+    const saved = Boolean(env.accountId);
+    if (env.accountId) {
+      await writeWorkingRound(env, {
+        round,
+        origin: 'preset',
+        presetId,
+        projectKey: null,
+        sourcePageId: null,
+        warnings: [],
+        updatedAt: new Date((env.now ?? Date.now)()).toISOString(),
+      });
+    }
     const ask = round.initiatives.reduce((a, x) => a + x.costCents, 0);
     return {
       ok: true,
@@ -388,7 +417,9 @@ export async function loadPlanningPreset(input: { presetId?: unknown }, env: Act
         `Loaded the "${preset.title}" example as the active Cutline plan: ${round.departments.length} teams asking for ${formatCents(ask)} across ${round.initiatives.length} epics, with ${formatCents(round.totalBudgetCents)} to spend.`,
         preset.summary,
         `Result: ${headline(round, res)}`,
-        'Only Cutline\'s own app storage was updated. Nothing was changed in Jira or Confluence. The example numbers are made up for demos.',
+        saved
+          ? 'Saved as your own working copy in Cutline\'s app storage (other people do not see it). Nothing was changed in Jira or Confluence. The example numbers are made up for demos.'
+          : 'Not saved, because Cutline could not tell who is signed in. Nothing was changed in Jira or Confluence. The example numbers are made up for demos.',
       ].join('\n'),
       snapshotCode: snapshotOrRefusal(res.snapshotCode),
       readOnly: false,

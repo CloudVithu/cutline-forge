@@ -25,6 +25,14 @@ export interface BoardState {
 
 export interface ActionReply {
   ok: boolean;
-  summary: string;
+  /** Plain-English answer from actions. */
+  summary?: string;
+  /** Plain-English answer from Phase 2 handlers and refusals. */
+  message?: string;
   snapshotCode?: string;
+}
+
+/** The text to show for a reply, whichever field it came in. */
+export function replyText(r: ActionReply): string {
+  return r.summary ?? r.message ?? (r.ok ? 'Done.' : 'Cutline could not answer.');
 }

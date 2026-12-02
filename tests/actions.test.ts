@@ -5,7 +5,6 @@ import { q3GtmOps } from '../src/presets/q3GtmOps';
 import {
   ACTION_DEADLINE_MS,
   ACTION_HANDLERS,
-  ACTIVE_ROUND_KEY,
   NO_SNAPSHOT_CODE,
   compareNaiveRanking,
   evaluateCutlineRound,
@@ -14,12 +13,14 @@ import {
   scaleRoundBudget,
   simulateBudgetShock,
   type ActionResponse,
-  type ActiveRoundRecord,
 } from '../src/services/actions';
-import { runPrivacyCycle } from '../src/services/privacy';
+import { workingKey, accountKey, undoKey } from '../src/services/keys';
+import { registerAccount, runPrivacyCycle } from '../src/services/privacy';
+import type { WorkingRoundRecord } from '../src/types/workspace';
 import { MemoryStore } from './helpers/store';
 
-const env = () => ({ store: new MemoryStore() });
+const ME = 'acc-test-1';
+const env = () => ({ store: new MemoryStore(), accountId: ME });
 const ASCII = /^[\x20-\x7e\n]*$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -32,8 +33,8 @@ async function withCycleSaved() {
   const e = env();
   const round = JSON.parse(JSON.stringify(q3GtmOps)) as typeof q3GtmOps;
   round.initiatives.find((x) => x.id === 'OPS-101')!.blockedByIds = ['MKT-201'];
-  const rec: ActiveRoundRecord = { presetId: null, round, loadedAt: '2026-12-02T00:00:00.000Z' };
-  await e.store.set(ACTIVE_ROUND_KEY, rec);
+  const rec: WorkingRoundRecord = { round, origin: 'preset', presetId: null, projectKey: null, sourcePageId: null, warnings: [], updatedAt: '2026-12-02T00:00:00.000Z' };
+  await e.store.set(workingKey(ME), rec);
   return e;
 }
 
@@ -46,7 +47,7 @@ describe('load-planning-preset', () => {
     expect(r.summary).toContain('10 of 16 epics funded, $888,000 of $900,000 used.');
     expect(r.summary).toContain('Nothing was changed in Jira or Confluence');
     expect(r.snapshotCode).toMatch(HEX64);
-    const saved = await e.store.get<ActiveRoundRecord>(ACTIVE_ROUND_KEY);
+    const saved = await e.store.get<WorkingRoundRecord>(workingKey(ME));
     expect(saved!.presetId).toBe('q3-gtm-ops');
     expect(saved!.round.initiatives).toHaveLength(16);
   });
@@ -82,7 +83,7 @@ describe('evaluate-cutline-round', () => {
     const e = env();
     await loadPlanningPreset({ presetId: 'balanced-consensus' }, e);
     const r = await evaluateCutlineRound({}, e);
-    expect(r.summary).toContain('saved plan "Balanced consensus plan"');
+    expect(r.summary).toContain('your saved plan "Balanced consensus plan"');
   });
 
   it('an explicit presetId wins over the saved plan', async () => {
@@ -142,9 +143,9 @@ describe('simulate-budget-shock', () => {
   it('does not change the saved plan', async () => {
     const e = env();
     await loadPlanningPreset({ presetId: 'q3-gtm-ops' }, e);
-    const before = JSON.stringify(await e.store.get(ACTIVE_ROUND_KEY));
+    const before = JSON.stringify(await e.store.get(workingKey(ME)));
     await simulateBudgetShock({ budgetChangePercent: 25 }, e);
-    expect(JSON.stringify(await e.store.get(ACTIVE_ROUND_KEY))).toBe(before);
+    expect(JSON.stringify(await e.store.get(workingKey(ME)))).toBe(before);
   });
 
   it('accepts "-15%" as text', async () => {
@@ -249,37 +250,62 @@ describe('every action', () => {
 });
 
 describe('privacy cycle', () => {
-  it('reports accounts in batches of 90 and deletes closed ones', async () => {
-    const accounts = Array.from({ length: 200 }, (_, i) => ({ accountId: `acc-${i}`, updatedAt: '2026-12-01T00:00:00Z' }));
+  it('reports accounts in batches of 90 and purges closed ones', async () => {
+    const store = new MemoryStore();
+    for (let i = 0; i < 200; i++) await registerAccount(store, `acc-${i}`, () => Date.UTC(2026, 11, 1));
+    await store.set(workingKey('acc-90'), { round: {} });
+    await store.set(undoKey('acc-90'), { round: {} });
     const batches: number[] = [];
-    const deleted: string[] = [];
     const out = await runPrivacyCycle({
-      listAccounts: async () => accounts,
+      store,
       report: async (batch) => {
         batches.push(batch.length);
         return batch.filter((_, i) => i === 0).map((a) => ({ accountId: a.accountId, status: 'closed' as const }));
       },
-      deleteAccount: async (id) => {
-        deleted.push(id);
-      },
     });
     expect(batches).toEqual([90, 90, 20]);
-    expect(out).toEqual({ reported: 200, deleted: 3 });
-    expect(deleted).toEqual(['acc-0', 'acc-90', 'acc-180']);
+    expect(out).toEqual({ reported: 200, closed: 3 });
+    // acc-0 sorts first, so it is the first account in the first batch.
+    expect(await store.get(accountKey('acc-0'))).toBeUndefined();
+    expect(await store.get(accountKey('acc-1'))).toBeDefined();
   });
 
-  it('does nothing when no accounts are stored (Phase 1 stores none)', async () => {
+  it('does nothing when no accounts are stored', async () => {
     let called = false;
     const out = await runPrivacyCycle({
-      listAccounts: async () => [],
+      store: new MemoryStore(),
       report: async () => {
         called = true;
         return [];
       },
-      deleteAccount: async () => undefined,
     });
-    expect(out).toEqual({ reported: 0, deleted: 0 });
+    expect(out).toEqual({ reported: 0, closed: 0 });
     expect(called).toBe(false);
+  });
+});
+
+describe('caller isolation in actions', () => {
+  it('without a signed-in caller nothing is written', async () => {
+    const store = new MemoryStore();
+    const r = await loadPlanningPreset({ presetId: 'q3-gtm-ops' }, { store });
+    expect(r.ok).toBe(true);
+    expect(r.summary).toContain('Not saved');
+    expect(store.data.size).toBe(0);
+  });
+
+  it('two callers keep separate working copies', async () => {
+    const store = new MemoryStore();
+    await loadPlanningPreset({ presetId: 'balanced-consensus' }, { store, accountId: 'acc-a' });
+    await loadPlanningPreset({ presetId: 'shared-ops-enablement' }, { store, accountId: 'acc-b' });
+    expect((await evaluateCutlineRound({}, { store, accountId: 'acc-a' })).summary).toContain('Balanced consensus');
+    expect((await evaluateCutlineRound({}, { store, accountId: 'acc-b' })).summary).toContain('Shared operations');
+    expect((await evaluateCutlineRound({}, { store, accountId: 'acc-c' })).summary).toContain('default');
+  });
+
+  it('registers the account before writing its working copy', async () => {
+    const e = env();
+    await loadPlanningPreset({ presetId: 'q3-gtm-ops' }, e);
+    expect(await e.store.get(accountKey(ME))).toBeDefined();
   });
 });
 

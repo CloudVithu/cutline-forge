@@ -1,4 +1,4 @@
-import type { CutlineStore } from '../../src/services/actions';
+import type { CutlineStore } from '../../src/services/store';
 
 export class MemoryStore implements CutlineStore {
   readonly data = new Map<string, unknown>();
@@ -8,5 +8,11 @@ export class MemoryStore implements CutlineStore {
   }
   async set(key: string, value: unknown): Promise<void> {
     this.data.set(key, JSON.parse(JSON.stringify(value)));
+  }
+  async delete(key: string): Promise<void> {
+    this.data.delete(key);
+  }
+  async listKeys(prefix: string): Promise<string[]> {
+    return [...this.data.keys()].filter((k) => k.startsWith(prefix)).sort();
   }
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { formatCents, formatCentsExact } from '../../engine/money';
 import type { CutlineAllocationResult, PlanningRound } from '../../types/cutline';
 import { call } from '../shared/call';
-import type { ActionReply, BoardState } from '../shared/types';
+import { replyText, type ActionReply, type BoardState } from '../shared/types';
 
 const SHOCKS = [-25, -15, -10, 10, 25];
 
@@ -80,7 +80,7 @@ export function App() {
     setShock(null);
     try {
       const r = await call<{ response: ActionReply; board: BoardState }>('loadPreset', { presetId });
-      if (!r.response.ok) setError(r.response.summary);
+      if (!r.response.ok) setError(replyText(r.response));
       setBoard(r.board);
     } catch (e) {
       setError(String(e));
@@ -210,7 +210,7 @@ export function App() {
                   </button>
                 ))}
               </div>
-              {shock ? <p className="summary">{shock.summary}</p> : <p className="muted">Simulations change nothing in Jira or Confluence.</p>}
+              {shock ? <p className="summary">{replyText(shock)}</p> : <p className="muted">Simulations change nothing in Jira or Confluence.</p>}
             </div>
           </div>
           <p className="muted">

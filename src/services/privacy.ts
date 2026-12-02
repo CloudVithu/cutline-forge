@@ -1,36 +1,92 @@
 /**
- * Weekly personal-data reporting.
+ * Personal-data handling.
  *
- * Phase 1 stores no Atlassian account ids: the saved plan holds team names,
- * epic keys and numbers only. If a later phase stores account ids, it must
- * write one record per account under ACCOUNT_PREFIX so this job reports it
- * and deletes it when the account is closed.
+ * Write-ahead registry: before Cutline stores anything tied to an account
+ * (working copy, undo copy, a ballot, "saved by"), it records
+ * cutline:account:<accountId>. The weekly job reports every registered
+ * account to Atlassian and, for closed accounts, deletes that person's
+ * working and undo copies and removes their name and id from every project
+ * ballot and "saved by" record.
  */
-export const ACCOUNT_PREFIX = 'cutline:account:';
+import type { ProjectBallotsRecord, ProjectRoundRecord } from '../types/workspace';
+import {
+  ACCOUNT_PREFIX,
+  LEGACY_ACTIVE_ROUND_KEY,
+  PROJECT_BALLOTS_PREFIX,
+  PROJECT_ROUND_PREFIX,
+  accountKey,
+  undoKey,
+  workingKey,
+} from './keys';
+import type { CutlineStore } from './store';
+
+export { ACCOUNT_PREFIX } from './keys';
 
 export interface StoredAccount {
   accountId: string;
   updatedAt: string;
 }
 
-export interface PrivacyDeps {
-  listAccounts(): Promise<StoredAccount[]>;
-  report(accounts: StoredAccount[]): Promise<{ accountId: string; status: 'updated' | 'closed' }[]>;
-  deleteAccount(accountId: string): Promise<void>;
+export type ReportFn = (accounts: StoredAccount[]) => Promise<{ accountId: string; status: 'updated' | 'closed' }[]>;
+
+export async function registerAccount(store: CutlineStore, accountId: string, now: () => number = Date.now): Promise<void> {
+  const rec: StoredAccount = { accountId, updatedAt: new Date(now()).toISOString() };
+  await store.set(accountKey(accountId), rec);
 }
 
-/** Reports in batches of 90 (the platform limit) and deletes closed accounts. */
-export async function runPrivacyCycle(deps: PrivacyDeps): Promise<{ reported: number; deleted: number }> {
-  const accounts = await deps.listAccounts();
-  let deleted = 0;
+export interface PurgeCounts {
+  deletedKeys: number;
+  ballotsRemoved: number;
+  savedByCleared: number;
+}
+
+/** Removes everything Cutline stores about one account. */
+export async function purgeAccount(store: CutlineStore, accountId: string): Promise<PurgeCounts> {
+  const counts: PurgeCounts = { deletedKeys: 0, ballotsRemoved: 0, savedByCleared: 0 };
+  for (const key of [workingKey(accountId), undoKey(accountId)]) {
+    if ((await store.get(key)) !== undefined) counts.deletedKeys++;
+    await store.delete(key);
+  }
+  for (const key of await store.listKeys(PROJECT_BALLOTS_PREFIX)) {
+    const rec = await store.get<ProjectBallotsRecord>(key);
+    if (rec?.ballots?.[accountId]) {
+      delete rec.ballots[accountId];
+      counts.ballotsRemoved++;
+      await store.set(key, rec);
+    }
+  }
+  for (const key of await store.listKeys(PROJECT_ROUND_PREFIX)) {
+    const rec = await store.get<ProjectRoundRecord>(key);
+    if (rec?.savedBy?.accountId === accountId) {
+      rec.savedBy = null;
+      counts.savedByCleared++;
+      await store.set(key, rec);
+    }
+  }
+  // The registry entry goes last, so an interrupted purge is retried next week.
+  if ((await store.get(accountKey(accountId))) !== undefined) counts.deletedKeys++;
+  await store.delete(accountKey(accountId));
+  return counts;
+}
+
+/** Reports in batches of 90 (the platform limit) and purges closed accounts. */
+export async function runPrivacyCycle(deps: { store: CutlineStore; report: ReportFn }): Promise<{ reported: number; closed: number }> {
+  const { store, report } = deps;
+  await store.delete(LEGACY_ACTIVE_ROUND_KEY);
+  const accounts: StoredAccount[] = [];
+  for (const key of await store.listKeys(ACCOUNT_PREFIX)) {
+    const rec = await store.get<StoredAccount>(key);
+    if (rec?.accountId && rec.updatedAt) accounts.push({ accountId: rec.accountId, updatedAt: rec.updatedAt });
+  }
+  let closed = 0;
   for (let i = 0; i < accounts.length; i += 90) {
-    const updates = await deps.report(accounts.slice(i, i + 90));
+    const updates = await report(accounts.slice(i, i + 90));
     for (const u of updates) {
       if (u.status === 'closed') {
-        await deps.deleteAccount(u.accountId);
-        deleted++;
+        await purgeAccount(store, u.accountId);
+        closed++;
       }
     }
   }
-  return { reported: accounts.length, deleted };
+  return { reported: accounts.length, closed };
 }
