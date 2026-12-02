@@ -89,7 +89,7 @@ button:disabled {
   font-size: 18px;
   font-weight: 650;
   padding: 12px 14px;
-  border-left: 4px solid var(--brand);
+  border-radius: 6px;
   background: var(--surface-sunk);
   margin: 0 0 8px;
 }

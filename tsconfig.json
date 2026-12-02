@@ -16,8 +16,7 @@
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "forceConsistentCasingInFileNames": true,
-    "noEmit": true
+    "forceConsistentCasingInFileNames": true
   },
   "include": ["src", "tests", "scripts/*.ts", "vite.*.config.ts", "vitest.config.ts"]
 }
