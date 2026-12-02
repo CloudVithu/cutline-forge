@@ -52,6 +52,19 @@ export class FakeBackend {
     return this.calls.filter((c) => c.method !== 'GET' && !(c.method === 'POST' && c.path === '/rest/api/3/search/jql'));
   }
 
+  /**
+   * Answers "key in (...)" searches like Jira does for this user: every key
+   * except the hidden ones (issue security). Other searches get no results.
+   */
+  withIssueSecurity(hidden: string[] = []): this {
+    this.jira('POST', /^\/rest\/api\/3\/search\/jql$/, (req) => {
+      const m = /^key in \(([^)]*)\)$/.exec((req.body as { jql: string }).jql);
+      const keys = m ? m[1]!.split(',').filter((k) => !hidden.includes(k)) : [];
+      return { status: 200, body: { issues: keys.map((key) => ({ key, fields: { summary: `Summary of ${key}` } })) } };
+    });
+    return this;
+  }
+
   /** A user with the given name and permissions. */
   withUser(accountId = 'acc-1', displayName = 'Pat Planner', perms: Record<string, boolean> = {}): this {
     const all = { BROWSE_PROJECTS: true, CREATE_ISSUES: true, EDIT_ISSUES: true, LINK_ISSUES: true, ADD_COMMENTS: true, ADMINISTER_PROJECTS: false, ADMINISTER: false, ...perms };

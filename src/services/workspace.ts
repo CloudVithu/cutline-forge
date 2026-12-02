@@ -9,6 +9,7 @@ import { route } from '@forge/api';
 import {
   ISSUE_KEY_PATTERN,
   PROJECT_KEY_PATTERN,
+  type CallerProfile,
   getCallerProfile,
   listAccessibleProjects,
   scanJiraProjectInitiatives,
@@ -159,6 +160,35 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
     return { record, round: applied.round, notes: applied.notes };
   }
 
+  /**
+   * Gate for anything that reads a shared project cutline. The caller must be
+   * able to browse the project and, for live rounds, see every work item in
+   * the plan (Jira issue security levels included). One batch search answers
+   * that; any missing key or failed call refuses without revealing which
+   * work item was hidden.
+   */
+  async function requireSharedProjectAccess(
+    projectKey: string,
+    round: PlanningRound,
+  ): Promise<{ ok: true; profile: CallerProfile } | HandlerResult> {
+    const denied = fail('PERMISSION_DENIED', `You do not have access to the whole ${projectKey} cutline, so Cutline cannot show or use it for you.`);
+    const prof = await getCallerProfile(api, projectKey);
+    if (!prof.ok || !prof.profile.canBrowse) return denied;
+    if (round.source !== 'live') return { ok: true, profile: prof.profile };
+    const keys = [...new Set(round.initiatives.map((x) => x.issueKey).filter((k) => ISSUE_KEY_PATTERN.test(k)))].sort();
+    if (keys.length === 0) return { ok: true, profile: prof.profile };
+    const res = await api.jira<{ issues?: { key?: string }[] }>(route`/rest/api/3/search/jql`, {
+      method: 'POST',
+      body: { jql: `key in (${keys.join(',')})`, fields: ['summary'], maxResults: Math.max(80, keys.length) },
+    });
+    if (!res.ok) return denied;
+    const seen = new Set((res.data?.issues ?? []).map((i) => i.key));
+    if (keys.some((k) => !seen.has(k))) return denied;
+    return { ok: true, profile: prof.profile };
+  }
+
+  const isDenied = (r: { ok: true; profile: CallerProfile } | HandlerResult): r is HandlerResult => !('profile' in r);
+
   async function canAdminister(projectKey: string): Promise<boolean> {
     const prof = await getCallerProfile(api, projectKey);
     return prof.ok && (prof.profile.canAdministerProject || prof.profile.isJiraAdmin);
@@ -214,7 +244,8 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
           }
         : null;
       let project = null;
-      if (validProject) {
+      // Shared project details only for people who can browse the project.
+      if (validProject && prof.ok && prof.profile.canBrowse) {
         const rec = await store.get<ProjectRoundRecord>(projectRoundKey(projectKey!));
         const ballots = await projectBallots(projectKey!);
         project = {
@@ -362,9 +393,9 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       const projectKey = projectKeyFrom(p, ctx);
       const rec = await store.get<ProjectRoundRecord>(projectRoundKey(projectKey));
       if (!rec) return fail('NO_PROJECT_ROUND', 'This project has no saved cutline yet. A project admin saves one first, then teams vote.');
-      const prof = await getCallerProfile(api, projectKey);
-      if (!prof.ok) return fail(prof.code, prof.message);
-      if (!prof.profile.canBrowse) return fail('PERMISSION_DENIED', `You cannot browse ${projectKey}, so you cannot vote on its plan.`);
+      const access = await requireSharedProjectAccess(projectKey, rec.round);
+      if (isDenied(access)) return access;
+      const prof = { profile: access.profile };
       const departmentId = str(p, 'departmentId') ?? '';
       if (!rec.round.departments.some((d) => d.id === departmentId)) return fail('INVALID_INPUT', `Team ${departmentId} is not in this project's plan.`);
       const points = sanitizePoints((p.pointsByInitiative ?? {}) as Record<string, unknown>);
@@ -445,6 +476,8 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
         if (!PROJECT_KEY_PATTERN.test(projectKey)) return fail('INVALID_INPUT', 'Choose a Jira project.');
         const eff = await effectiveProjectRound(projectKey);
         if (!eff) return fail('NO_PROJECT_ROUND', `${projectKey} has no saved cutline.`);
+        const access = await requireSharedProjectAccess(projectKey, eff.round);
+        if (isDenied(access)) return access;
         round = eff.round;
       } else {
         const saved = await readWorkingRound(envFor(accountId));
@@ -473,6 +506,8 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
         if (!PROJECT_KEY_PATTERN.test(projectKey)) return fail('INVALID_INPUT', 'Choose a Jira project.');
         const eff = await effectiveProjectRound(projectKey);
         if (!eff) return fail('NO_PROJECT_ROUND', `${projectKey} has no saved cutline.`);
+        const access = await requireSharedProjectAccess(projectKey, eff.round);
+        if (isDenied(access)) return access;
         round = eff.round;
       } else {
         const saved = await readWorkingRound(envFor(accountId));
@@ -500,6 +535,24 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       );
       if (!pub.ok) return fail(pub.code, pub.message);
       return { ...pub, message: pub.created ? 'Published a new Confluence page.' : `Updated the Confluence page (version ${pub.version}).` };
+    }),
+
+    loadProjectCutline: guarded(async (p, ctx, deadlineAt) => {
+      const accountId = await requireCaller(ctx);
+      const projectKey = projectKeyFrom(p, ctx);
+      const eff = await effectiveProjectRound(projectKey);
+      if (!eff) return fail('NO_PROJECT_ROUND', `${projectKey} has no saved cutline.`);
+      const access = await requireSharedProjectAccess(projectKey, eff.round);
+      if (isDenied(access)) return access;
+      await saveWorking(accountId, eff.round, 'project-cutline', { projectKey, warnings: eff.notes });
+      return {
+        ok: true,
+        round: eff.round,
+        notes: eff.notes,
+        savedBy: eff.record.savedBy?.displayName ?? null,
+        savedAt: eff.record.savedAt,
+        ...evaluate(eff.round, deadlineAt),
+      };
     }),
 
     getEpicFundingPanel: guarded(async (p, ctx, deadlineAt) => epicPanel(p, ctx, deadlineAt)),
@@ -565,6 +618,7 @@ export const RESOLVER_FUNCTIONS = [
   'seedSampleJiraEpics',
   'syncCutlineToJira',
   'publishToConfluence',
+  'loadProjectCutline',
   'getEpicFundingPanel',
   'deleteMyWorkingData',
   'clearProjectCutline',

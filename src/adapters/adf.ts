@@ -58,7 +58,12 @@ export function nodeText(node: AdfNode | undefined): string {
   if (!node) return '';
   if (node.type === 'text') return node.text ?? '';
   if (node.type === 'hardBreak') return ' ';
-  if (node.type === 'inlineCard' || node.type === 'blockCard') return String(node.attrs?.url ?? '');
+  if (node.type === 'inlineCard' || node.type === 'blockCard') {
+    const url = String(node.attrs?.url ?? '');
+    // A Jira smart link reads as its issue key, e.g. .../browse/MKT-201 -> MKT-201.
+    const m = /\/browse\/([A-Z][A-Z0-9_]{1,9}-[1-9][0-9]{0,8})(?:[/?#]|$)/.exec(url);
+    return m ? m[1]! : url;
+  }
   if (node.type === 'mention') return String(node.attrs?.text ?? '');
   if (node.type === 'emoji') return String(node.attrs?.text ?? node.attrs?.shortName ?? '');
   if (node.type === 'status' || node.type === 'date') return String(node.attrs?.text ?? node.attrs?.timestamp ?? '');

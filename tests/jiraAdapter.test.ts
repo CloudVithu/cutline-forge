@@ -21,6 +21,7 @@ import { solveCutline } from '../src/engine/mesDag';
 import { buildRoundModel } from '../src/engine/roundModel';
 import { q3GtmOps } from '../src/presets/q3GtmOps';
 import type { CutlineAllocationResult, PlanningRound } from '../src/types/cutline';
+import { adfProblems } from './helpers/adfCheck';
 import { FakeBackend, jiraIssue, type FakeIssue } from './helpers/fakeApi';
 
 function solved(round: PlanningRound): CutlineAllocationResult {
@@ -544,6 +545,25 @@ describe('syncApprovedCutlineToJira', () => {
     const [cf] = computeEpicCounterfactuals(round, result, { onlyIds: ['HR-108'] });
     const t = nodeText(buildSyncComment(round, result, round.initiatives.find((i) => i.id === 'HR-108')!, cf) as never);
     expect(t).toContain('trimmed by $46,251.00, to $48,749.00 or less');
+  });
+
+  it('a $0 funded epic gets a valid comment with no empty list', () => {
+    const round = liveRound();
+    round.initiatives.find((i) => i.id === 'OPS-101')!.costCents = 0;
+    const result = solved(round);
+    const x = round.initiatives.find((i) => i.id === 'OPS-101')!;
+    expect(result.fundedIds).toContain('OPS-101');
+    const comment = buildSyncComment(round, result, x, undefined);
+    expect(adfProblems(comment as never)).toEqual([]);
+    expect(nodeText(comment as never)).toContain('Cost: $0.00 (no team cost split needed).');
+    expect(JSON.stringify(comment)).not.toContain('bulletList');
+  });
+
+  it.each(['CS-401', 'HR-108', 'OPS-101', 'MKT-201'])('the %s comment is valid ADF', (id) => {
+    const round = liveRound();
+    const result = solved(round);
+    const [cf] = result.fundedIds.includes(id) ? [undefined] : computeEpicCounterfactuals(round, result, { onlyIds: [id] });
+    expect(adfProblems(buildSyncComment(round, result, round.initiatives.find((i) => i.id === id)!, cf) as never)).toEqual([]);
   });
 
   it('explains a pulled-in blocker in its comment', async () => {

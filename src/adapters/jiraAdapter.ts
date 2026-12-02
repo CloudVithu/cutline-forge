@@ -581,7 +581,9 @@ export function buildSyncComment(
     const lines = Object.entries(funded.copayCentsByDept)
       .filter(([, v]) => v > 0)
       .map(([d, v]) => `${teamName(round, d)}: ${formatCentsExact(v)}`);
-    body.push(paragraph('Cost split between the teams that asked for it:'), bulletList(lines));
+    // ADF lists need at least one item, so a $0 epic gets a sentence instead.
+    if (lines.length > 0) body.push(paragraph('Cost split between the teams that asked for it:'), bulletList(lines));
+    else body.push(paragraph('Cost: $0.00 (no team cost split needed).'));
     if (funded.pulledInAsBlockerFor.length > 0) body.push(paragraph(`Funded because ${funded.pulledInAsBlockerFor.join(', ')} needs it first.`));
   } else if (cf?.status === 'TRIM_AVAILABLE') {
     body.push(

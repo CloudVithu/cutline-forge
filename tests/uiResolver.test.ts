@@ -10,7 +10,7 @@ import {
   undoKey,
   workingKey,
 } from '../src/services/keys';
-import { purgeAccount, registerAccount, runPrivacyCycle } from '../src/services/privacy';
+import { purgeAccount, refreshUpdatedAccount, registerAccount, runPrivacyCycle } from '../src/services/privacy';
 import { RESOLVER_FUNCTIONS, createWorkspace, type HandlerResult } from '../src/services/workspace';
 import { q3GtmOps } from '../src/presets/q3GtmOps';
 import type { PlanningRound } from '../src/types/cutline';
@@ -21,9 +21,9 @@ import { MemoryStore } from './helpers/store';
 const A = { accountId: 'acc-alice' };
 const B = { accountId: 'acc-bob' };
 
-function setup(opts: { user?: string; perms?: Record<string, boolean>; budgetMs?: number } = {}) {
+function setup(opts: { user?: string; perms?: Record<string, boolean>; budgetMs?: number; hidden?: string[] } = {}) {
   const store = new MemoryStore();
-  const backend = new FakeBackend().withUser(opts.user ?? 'acc-alice', 'Alice Admin', opts.perms ?? {});
+  const backend = new FakeBackend().withUser(opts.user ?? 'acc-alice', 'Alice Admin', opts.perms ?? {}).withIssueSecurity(opts.hidden ?? []);
   const h = createWorkspace({ store, api: backend.api, budgetMs: opts.budgetMs });
   return { store, backend, h };
 }
@@ -491,7 +491,7 @@ describe('personal data', () => {
       },
     });
     expect(reported.sort()).toEqual(['acc-alice', 'acc-bob']);
-    expect(out).toEqual({ reported: 2, closed: 1 });
+    expect(out).toEqual({ reported: 2, closed: 1, updated: 0 });
     expect(await store.listKeys(ACCOUNT_PREFIX)).toEqual([accountKey('acc-bob')]);
     expect(JSON.stringify([...store.data.values()])).not.toContain('Alice Admin');
     expect(JSON.stringify([...store.data.values()])).not.toContain('acc-alice');
@@ -563,5 +563,150 @@ describe('bootstrap, lists and time budget', () => {
     const h = createWorkspace({ store, api: backend.api });
     await expect(h.listJiraProjects!({}, {})).resolves.toBeDefined();
     await expect(h.loadPresetRound!({ presetId: 'q3-gtm-ops' }, {})).rejects.toThrow('consent');
+  });
+});
+
+describe('shared project access guard', () => {
+  const ctxFor = (projectKey: string) => ({ ...A, extension: { project: { key: projectKey } } });
+  const hiddenTitle = 'Manager training program';
+
+  async function withSharedRound(opts: Parameters<typeof setup>[0] = {}, round: PlanningRound = liveQ3()) {
+    const s = setup(opts);
+    await saveProjectRound(s.store, 'OPS', round);
+    await s.store.set(projectBallotsKey('OPS'), {
+      projectKey: 'OPS',
+      ballots: { 'acc-bob': { accountId: 'acc-bob', displayName: 'Bob Voter', departmentId: 'HR', pointsByInitiative: { 'HR-108': 5 }, updatedAt: '2026-12-01' } },
+    });
+    return s;
+  }
+
+  const guarded: [string, (h: ReturnType<typeof setup>['h']) => Promise<HandlerResult>][] = [
+    ['loadProjectCutline', (h) => h.loadProjectCutline!({ projectKey: 'OPS' }, A)],
+    ['submitDepartmentBallot', (h) => h.submitDepartmentBallot!({ projectKey: 'OPS', departmentId: 'HR', pointsByInitiative: { 'HR-108': 9 } }, A)],
+    ['publishToConfluence', (h) => h.publishToConfluence!({ projectKey: 'OPS', spaceId: '131073', confirm: true }, A)],
+    ['syncCutlineToJira', (h) => h.syncCutlineToJira!({ projectKey: 'OPS', confirm: true }, A)],
+  ];
+
+  describe.each([
+    ['cannot browse the project', { perms: { BROWSE_PROJECTS: false } }],
+    ['cannot see one epic (issue security)', { hidden: ['HR-108'] }],
+  ])('when the caller %s', (_, opts) => {
+    it.each(guarded)('%s is refused without leaking epic details or writing anything', async (_name, call) => {
+      const s = await withSharedRound(opts);
+      const before = JSON.stringify([...s.store.data.entries()]);
+      const r = await call(s.h);
+      expect(r).toEqual({ ok: false, code: 'PERMISSION_DENIED', message: 'You do not have access to the whole OPS cutline, so Cutline cannot show or use it for you.' });
+      expect(JSON.stringify(r)).not.toContain(hiddenTitle);
+      expect(JSON.stringify([...s.store.data.entries()])).toBe(before);
+      expect(s.backend.writes()).toHaveLength(0);
+      expect(s.backend.calls.some((c) => c.product === 'confluence')).toBe(false);
+    });
+  });
+
+  it('getBootstrapState hides project details from someone who cannot browse it', async () => {
+    const s = await withSharedRound({ perms: { BROWSE_PROJECTS: false } });
+    const r = await s.h.getBootstrapState!({}, ctxFor('OPS'));
+    expect(r.project).toBeNull();
+    expect(JSON.stringify(r)).not.toContain('Bob Voter');
+  });
+
+  it('getBootstrapState shows project details to someone who can browse it', async () => {
+    const s = await withSharedRound();
+    const r = (await s.h.getBootstrapState!({}, ctxFor('OPS'))) as HandlerResult & { project: { ballots: unknown[] } };
+    expect(r.project.ballots).toHaveLength(1);
+  });
+
+  it('checks every epic in one search, in a fixed order', async () => {
+    const s = await withSharedRound();
+    await s.h.loadProjectCutline!({ projectKey: 'OPS' }, A);
+    const search = s.backend.calls.find((c) => c.path === '/rest/api/3/search/jql')!.body as { jql: string; fields: string[]; maxResults: number };
+    const keys = [...new Set(q3GtmOps.initiatives.map((x) => x.issueKey))].sort();
+    expect(search).toEqual({ jql: `key in (${keys.join(',')})`, fields: ['summary'], maxResults: 80 });
+    expect(s.backend.calls.filter((c) => c.path === '/rest/api/3/search/jql')).toHaveLength(1);
+  });
+
+  it('refuses when the search itself fails', async () => {
+    const s = await withSharedRound();
+    s.backend.jira('POST', /^\/rest\/api\/3\/search\/jql$/, { status: 400, body: { errorMessages: ["An issue with key 'HR-108' does not exist"] } });
+    expect((await s.h.loadProjectCutline!({ projectKey: 'OPS' }, A)).code).toBe('PERMISSION_DENIED');
+  });
+
+  it('does not search for example rounds, which hold no Jira data', async () => {
+    const s = await withSharedRound({}, JSON.parse(JSON.stringify(q3GtmOps)) as PlanningRound);
+    expect((await s.h.loadProjectCutline!({ projectKey: 'OPS' }, A)).ok).toBe(true);
+    expect(s.backend.calls.some((c) => c.path === '/rest/api/3/search/jql')).toBe(false);
+  });
+
+  it('loadProjectCutline copies the shared plan (with ballots) into the caller\'s working copy', async () => {
+    const s = await withSharedRound();
+    const r = (await s.h.loadProjectCutline!({}, ctxFor('OPS'))) as HandlerResult & { savedBy: string; savedAt: string; round: PlanningRound; result: { fundedIds: string[] } };
+    expect(r.ok).toBe(true);
+    expect(r.savedBy).toBe('Alice Admin');
+    expect(r.savedAt).toBe('2026-12-01T00:00:00.000Z');
+    expect(r.notes).toEqual(['Ballots applied for: HR.']);
+    expect(r.round.initiatives.find((x) => x.id === 'HR-108')!.rawDepartmentPoints).toEqual({ HR: 5 });
+    const working = (await s.store.get<WorkingRoundRecord>(workingKey('acc-alice')))!;
+    expect(working.origin).toBe('project-cutline');
+    expect(working.projectKey).toBe('OPS');
+  });
+
+  it('loadProjectCutline needs a saved cutline and a signed-in caller', async () => {
+    const s = setup();
+    expect((await s.h.loadProjectCutline!({ projectKey: 'OPS' }, A)).code).toBe('NO_PROJECT_ROUND');
+    const anon = createWorkspace({ store: new MemoryStore(), api: new FakeBackend().jira('GET', /myself/, { status: 401 }).api });
+    expect((await anon.loadProjectCutline!({ projectKey: 'OPS' }, {})).code).toBe('INVALID_INPUT');
+  });
+
+  it('a permitted voter\'s ballot still goes through', async () => {
+    const s = await withSharedRound();
+    expect((await s.h.submitDepartmentBallot!({ projectKey: 'OPS', departmentId: 'HR', pointsByInitiative: { 'HR-108': 9 } }, A)).ok).toBe(true);
+  });
+});
+
+describe('privacy: updated profiles', () => {
+  async function namedStore() {
+    const store = new MemoryStore();
+    await registerAccount(store, 'acc-alice');
+    await registerAccount(store, 'acc-bob');
+    await saveProjectRound(store, 'OPS', liveQ3());
+    await store.set(projectBallotsKey('OPS'), {
+      projectKey: 'OPS',
+      ballots: {
+        'acc-alice': { accountId: 'acc-alice', displayName: 'Alice Admin', departmentId: 'HR', pointsByInitiative: { 'HR-108': 7 }, updatedAt: '2026-12-01' },
+        'acc-bob': { accountId: 'acc-bob', displayName: 'Bob Voter', departmentId: 'MKT', pointsByInitiative: {}, updatedAt: '2026-12-01' },
+      },
+    });
+    return store;
+  }
+
+  it('replaces cached names of updated accounts but keeps their ballots and registry entry', async () => {
+    const store = await namedStore();
+    const out = await runPrivacyCycle({ store, report: async () => [{ accountId: 'acc-alice', status: 'updated' }] });
+    expect(out).toEqual({ reported: 2, closed: 0, updated: 1 });
+    const ballots = (await store.get<ProjectBallotsRecord>(projectBallotsKey('OPS')))!;
+    expect(ballots.ballots['acc-alice']).toEqual(expect.objectContaining({ displayName: 'Team member', pointsByInitiative: { 'HR-108': 7 }, departmentId: 'HR' }));
+    expect(ballots.ballots['acc-bob']!.displayName).toBe('Bob Voter');
+    expect((await store.get<ProjectRoundRecord>(projectRoundKey('OPS')))!.savedBy).toEqual({ accountId: 'acc-alice', displayName: 'Project admin' });
+    expect(await store.get(accountKey('acc-alice'))).toBeDefined();
+    expect(JSON.stringify([...store.data.values()])).not.toContain('Alice Admin');
+  });
+
+  it('refreshing twice changes nothing the second time', async () => {
+    const store = await namedStore();
+    expect(await refreshUpdatedAccount(store, 'acc-alice')).toBe(2);
+    expect(await refreshUpdatedAccount(store, 'acc-alice')).toBe(0);
+  });
+
+  it('handles closed and updated accounts in the same batch', async () => {
+    const store = await namedStore();
+    const out = await runPrivacyCycle({
+      store,
+      report: async () => [
+        { accountId: 'acc-alice', status: 'updated' },
+        { accountId: 'acc-bob', status: 'closed' },
+      ],
+    });
+    expect(out).toEqual({ reported: 2, closed: 1, updated: 1 });
+    expect(Object.keys((await store.get<ProjectBallotsRecord>(projectBallotsKey('OPS')))!.ballots)).toEqual(['acc-alice']);
   });
 });

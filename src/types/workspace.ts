@@ -1,7 +1,7 @@
 /** Stored records for working copies, shared project rounds and ballots. */
 import type { PlanningRound } from './cutline';
 
-export type WorkingOrigin = 'preset' | 'jira-scan' | 'confluence-import' | 'seeded' | 'project-copy';
+export type WorkingOrigin = 'preset' | 'jira-scan' | 'confluence-import' | 'seeded' | 'project-copy' | 'project-cutline';
 
 export interface WorkingRoundRecord {
   round: PlanningRound;

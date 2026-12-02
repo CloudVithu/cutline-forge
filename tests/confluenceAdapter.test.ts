@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { adfDocument, extractTables, heading, nodeText, paragraph, table, type AdfNode } from '../src/adapters/adf';
 import {
   buildDecisionDocument,
-  decodeTinyLinkCandidates,
+  decodeTinyLinkCode,
   encodeTinyLinkCode,
   importRoundFromConfluencePage,
   listConfluenceSpaces,
@@ -107,26 +107,28 @@ describe('short links and page references', () => {
     (id) => {
       const code = encodeTinyLinkCode(id);
       expect(code).toMatch(/^[A-Za-z0-9_-]+$/);
-      expect(decodeTinyLinkCandidates(code)[0]).toBe(id);
+      expect(decodeTinyLinkCode(code)).toBe(id);
     },
   );
 
   it('decodes a known short code', () => {
     // 65601 = 0x00010041 -> bytes 41 00 01 00 -> "QQABAA==" -> "QQAB".
     expect(encodeTinyLinkCode('65601')).toBe('QQAB');
-    expect(decodeTinyLinkCandidates('QQAB')).toEqual(['65601']);
+    expect(decodeTinyLinkCode('QQAB')).toBe('65601');
   });
 
-  it('offers both readings when the code contains - or _', () => {
-    const code = encodeTinyLinkCode('4227858431'); // bytes ff ff ff fb -> "///7"
-    expect(code).toContain('-');
-    const ids = decodeTinyLinkCandidates(code);
-    expect(ids[0]).toBe('4227858431');
-    expect(ids).toHaveLength(2);
+  it('reads "-" as "/" and "_" as "+" (Confluence\'s mapping, not base64url)', () => {
+    // 4227858431 = 0xFBFFFFFF -> bytes ff ff ff fb 00.. -> "////+wAAAAA=" -> "////+w" -> "----_w".
+    const code = encodeTinyLinkCode('4227858431');
+    expect(code).toBe('----_w');
+    expect(decodeTinyLinkCode(code)).toBe('4227858431');
+    // The base64url reading ("-" as "+", "_" as "/") would be a different page.
+    const base64url = Buffer.from('++++/w'.padEnd(12, 'A'), 'base64').readBigUInt64LE(0).toString();
+    expect(base64url).not.toBe('4227858431');
   });
 
   it.each(['', 'way-too-long-code', 'abc$', 'AAAA'])('rejects the code "%s"', (code) => {
-    expect(decodeTinyLinkCandidates(code)).toEqual([]);
+    expect(decodeTinyLinkCode(code)).toBeNull();
   });
 
   it.each([
@@ -139,7 +141,7 @@ describe('short links and page references', () => {
   ])('parses %s', (input, kind, ids) => {
     const r = parsePageRef(input);
     expect(r.kind).toBe(kind);
-    if (r.kind !== 'invalid') expect(r.pageIds).toEqual(ids);
+    if (r.kind !== 'invalid') expect([r.pageId]).toEqual(ids);
   });
 
   it.each(['http://acme.atlassian.net/wiki/spaces/OPS/pages/1', 'not a link', `${SITE}/browse/OPS-1`, '0', '-5'])('rejects %s', (input) => {
@@ -236,13 +238,15 @@ describe('importRoundFromConfluencePage', () => {
     expect(r.ok && r.pageId).toBe('65601');
   });
 
-  it('tries the second reading of an ambiguous short link and says so', async () => {
+  it('opens exactly one page for a short link and never retries another reading after a 404', async () => {
     const code = encodeTinyLinkCode('4227858431');
-    const second = decodeTinyLinkCandidates(code)[1]!;
-    const r = await importRoundFromConfluencePage(`${SITE}/wiki/x/${code}`, pageBackend(qbrDoc(), { pageId: second }).api);
-    if (!r.ok) throw new Error(r.message);
-    expect(r.pageId).toBe(second);
-    expect(r.importWarnings[0]).toContain('could be read two ways');
+    const otherReading = Buffer.from(code.replace(/-/g, '+').replace(/_/g, '/').padEnd(12, 'A'), 'base64').readBigUInt64LE(0).toString();
+    // Only the base64url reading exists in this fake: Cutline must not fall back to it.
+    const b = pageBackend(qbrDoc(), { pageId: otherReading });
+    const r = await importRoundFromConfluencePage(`${SITE}/wiki/x/${code}`, b.api);
+    expect(!r.ok && r.code).toBe('PAGE_NOT_AVAILABLE');
+    const pageCalls = b.calls.filter((c) => c.product === 'confluence');
+    expect(pageCalls.map((c) => c.path)).toEqual(['/wiki/api/v2/pages/4227858431']);
   });
 
   it.each([403, 404])('does not reveal whether a page exists on HTTP %i', async (status) => {
@@ -352,6 +356,41 @@ describe('roundFromAdf', () => {
   });
 });
 
+describe('Jira smart links in QBR tables', () => {
+  const card = (url: string): AdfNode => ({ type: 'paragraph', content: [{ type: 'inlineCard', attrs: { url } }] });
+  const cellRow = (cells: (string | AdfNode)[], header = false): AdfNode => ({
+    type: 'tableRow',
+    content: cells.map((c) => ({ type: header ? 'tableHeader' : 'tableCell', content: [typeof c === 'string' ? paragraph(c) : c] })),
+  });
+
+  it.each([
+    ['https://acme.atlassian.net/browse/MKT-201', 'MKT-201'],
+    ['https://acme.atlassian.net/browse/MKT-201?focusedCommentId=1', 'MKT-201'],
+    ['https://acme.atlassian.net/browse/OPS_2-7/', 'OPS_2-7'],
+    ['https://acme.atlassian.net/browse/MKT-201#comments', 'MKT-201'],
+    ['https://acme.atlassian.net/wiki/spaces/OPS', 'https://acme.atlassian.net/wiki/spaces/OPS'],
+    ['https://acme.atlassian.net/browse/mkt-201', 'https://acme.atlassian.net/browse/mkt-201'],
+  ])('reads the smart link %s as %s', (url, expected) => {
+    expect(nodeText(card(url))).toBe(expected);
+  });
+
+  it('imports rows whose keys and blockers are Jira smart links', () => {
+    const doc = adfDocument({
+      type: 'table',
+      content: [
+        cellRow(['Key', 'Title', 'Team', 'Cost', 'Blocked By'], true),
+        cellRow([card('https://acme.atlassian.net/browse/MKT-201'), 'EMEA roadshow', 'Marketing', '$160,000', card('https://acme.atlassian.net/browse/OPS-101')]),
+        cellRow([card('https://acme.atlassian.net/browse/OPS-101'), 'Vendor onboarding', 'Marketing', '$35,000', '']),
+      ],
+    }) as AdfNode;
+    const r = roundFromAdf(doc, '1', 'QBR');
+    if (!r.ok) throw new Error(r.message);
+    expect(r.round.initiatives.map((x) => x.id)).toEqual(['MKT-201', 'OPS-101']);
+    expect(r.round.initiatives[0]!.blockedByIds).toEqual(['OPS-101']);
+    expect(r.importWarnings.join(' ')).not.toContain('not a usable key');
+  });
+});
+
 describe('publishCutlineDecisionToConfluence', () => {
   const round = q3GtmOps;
   const result = solved(round);
@@ -446,6 +485,16 @@ describe('publishCutlineDecisionToConfluence', () => {
     it('balances the team ledger to the total spent', () => {
       const spent = tables[1]!.slice(1).map((r) => parseMoneyToCents(r[2]!)!);
       expect(spent.reduce((a, b) => a + b, 0)).toBe(result.totalSpentCents);
+    });
+
+    it('shows "No cost split ($0.00)" for a free funded initiative', () => {
+      const free = JSON.parse(JSON.stringify(q3GtmOps)) as PlanningRound;
+      free.initiatives.find((x) => x.id === 'OPS-101')!.costCents = 0;
+      const res = solved(free);
+      const t = extractTables(buildDecisionDocument({ ...input, round: free, result: res, audit: auditRound(free, res) }) as AdfNode);
+      const row = t[0]!.find((r) => r[0] === 'OPS-101')!;
+      expect(row[2]).toBe('$0.00');
+      expect(row[3]).toBe('No cost split ($0.00)');
     });
 
     it('says "Not calculated" when no trim targets were supplied', () => {

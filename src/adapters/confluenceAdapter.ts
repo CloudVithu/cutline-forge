@@ -70,29 +70,19 @@ export async function listConfluenceSpaces(api: ProductApi): Promise<{ available
 // ---------------------------------------------------------------------------
 
 /**
- * Confluence short links (/wiki/x/<code>) are the page id as little-endian
- * bytes, base64-encoded with trailing "A" and "=" removed. Confluence swaps
- * "/" for "-" and "+" for "_" in the code; standard base64url does the
- * opposite. Both readings are returned (Confluence's first) so the caller
- * can try them in order.
+ * Confluence short links (/wiki/x/<code>) are the page id as 64-bit
+ * little-endian bytes, base64-encoded with trailing "A" and "=" removed, and
+ * with "/" written as "-" and "+" written as "_" (the opposite of RFC 4648
+ * base64url). Only that one mapping is decoded: guessing another reading
+ * could open an unrelated page.
  */
-export function decodeTinyLinkCandidates(code: string): string[] {
-  if (!/^[A-Za-z0-9_-]{1,11}$/.test(code)) return [];
-  const decodeWith = (std: string): string | null => {
-    const padded = std.padEnd(12, 'A');
-    let bytes: Buffer;
-    try {
-      bytes = Buffer.from(padded, 'base64');
-    } catch {
-      return null;
-    }
-    if (bytes.length < 8) return null;
-    const id = bytes.readBigUInt64LE(0);
-    return id > 0n ? id.toString() : null;
-  };
-  const confluence = decodeWith(code.replace(/-/g, '/').replace(/_/g, '+'));
-  const base64url = decodeWith(code.replace(/-/g, '+').replace(/_/g, '/'));
-  return [...new Set([confluence, base64url].filter((x): x is string => x !== null))];
+export function decodeTinyLinkCode(code: string): string | null {
+  if (!/^[A-Za-z0-9_-]{1,11}$/.test(code)) return null;
+  const std = code.replace(/-/g, '/').replace(/_/g, '+').padEnd(12, 'A');
+  const bytes = Buffer.from(std, 'base64');
+  if (bytes.length < 8) return null;
+  const id = bytes.readBigUInt64LE(0);
+  return id > 0n ? id.toString() : null;
 }
 
 /** Encodes a page id the way Confluence builds short links (used in tests). */
@@ -108,14 +98,14 @@ export function encodeTinyLinkCode(pageId: string): string {
 }
 
 export type PageRef =
-  | { kind: 'id'; pageIds: string[] }
-  | { kind: 'url'; host: string; pageIds: string[]; viaShortLink: boolean }
+  | { kind: 'id'; pageId: string }
+  | { kind: 'url'; host: string; pageId: string; viaShortLink: boolean }
   | { kind: 'invalid'; message: string };
 
 /** Accepts a numeric id, a /wiki/spaces/.../pages/<id> URL, a viewpage.action?pageId= URL, or a /wiki/x/<code> short link. */
 export function parsePageRef(input: string): PageRef {
   const s = input.trim();
-  if (PAGE_ID_PATTERN.test(s)) return { kind: 'id', pageIds: [s] };
+  if (PAGE_ID_PATTERN.test(s)) return { kind: 'id', pageId: s };
   let url: URL;
   try {
     url = new URL(s);
@@ -125,13 +115,13 @@ export function parsePageRef(input: string): PageRef {
   if (url.protocol !== 'https:') return { kind: 'invalid', message: 'Only https Confluence links are accepted.' };
   const host = url.hostname.toLowerCase();
   const pages = /\/wiki\/spaces\/[^/]+\/pages\/(?:edit-v2\/)?([0-9]+)(?:\/|$)/.exec(url.pathname);
-  if (pages && PAGE_ID_PATTERN.test(pages[1]!)) return { kind: 'url', host, pageIds: [pages[1]!], viaShortLink: false };
+  if (pages && PAGE_ID_PATTERN.test(pages[1]!)) return { kind: 'url', host, pageId: pages[1]!, viaShortLink: false };
   const viewPage = url.pathname.endsWith('/pages/viewpage.action') ? url.searchParams.get('pageId') : null;
-  if (viewPage && PAGE_ID_PATTERN.test(viewPage)) return { kind: 'url', host, pageIds: [viewPage], viaShortLink: false };
+  if (viewPage && PAGE_ID_PATTERN.test(viewPage)) return { kind: 'url', host, pageId: viewPage, viaShortLink: false };
   const tiny = /^\/wiki\/x\/([A-Za-z0-9_-]+)\/?$/.exec(url.pathname);
   if (tiny) {
-    const ids = decodeTinyLinkCandidates(tiny[1]!);
-    if (ids.length > 0) return { kind: 'url', host, pageIds: ids, viaShortLink: true };
+    const id = decodeTinyLinkCode(tiny[1]!);
+    if (id) return { kind: 'url', host, pageId: id, viaShortLink: true };
   }
   return { kind: 'invalid', message: 'That link does not look like a Confluence page link.' };
 }
@@ -361,35 +351,27 @@ export function roundFromAdf(adf: AdfNode, pageId: string, pageTitle: string): A
 export async function importRoundFromConfluencePage(pageIdOrUrl: string, api: ProductApi): Promise<AdapterResult<ImportOutcome>> {
   const ref = parsePageRef(pageIdOrUrl);
   if (ref.kind === 'invalid') return fail('INVALID_INPUT', ref.message);
-  const notes: string[] = [];
   if (ref.kind === 'url') {
     const host = await siteHostname(api);
     if (!host) return fail('SITE_UNKNOWN', 'Could not confirm this site\'s address, so the link was not opened.');
     if (host !== ref.host) return fail('FOREIGN_SITE', `That link points to ${ref.host}, not this site (${host}). Cutline only imports pages from this site.`);
-    if (ref.viaShortLink && ref.pageIds.length > 1) notes.push('The short link could be read two ways; the first one that opened is shown. Check the page title.');
   }
-  for (const id of ref.pageIds) {
-    const res = await api.confluence<{ id?: string | number; title?: string; body?: { atlas_doc_format?: { value?: string } } }>(
-      route`/wiki/api/v2/pages/${id}?body-format=${'atlas_doc_format'}`,
-    );
-    if (res.status === 404 && ref.pageIds.length > 1) continue;
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 403 || res.status === 404) {
-        return fail('PAGE_NOT_AVAILABLE', 'That page does not exist or you do not have permission to view it.');
-      }
-      return fail('CONFLUENCE_ERROR', `Confluence returned an error (${res.error}).`);
+  const res = await api.confluence<{ id?: string | number; title?: string; body?: { atlas_doc_format?: { value?: string } } }>(
+    route`/wiki/api/v2/pages/${ref.pageId}?body-format=${'atlas_doc_format'}`,
+  );
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      return fail('PAGE_NOT_AVAILABLE', 'That page does not exist or you do not have permission to view it.');
     }
-    let adf: AdfNode;
-    try {
-      adf = JSON.parse(res.data?.body?.atlas_doc_format?.value ?? '') as AdfNode;
-    } catch {
-      return fail('CONFLUENCE_ERROR', 'The page body could not be read.');
-    }
-    const out = roundFromAdf(adf, id, res.data?.title ?? '');
-    if (out.ok) out.importWarnings.unshift(...notes);
-    return out;
+    return fail('CONFLUENCE_ERROR', `Confluence returned an error (${res.error}).`);
   }
-  return fail('PAGE_NOT_AVAILABLE', 'That page does not exist or you do not have permission to view it.');
+  let adf: AdfNode;
+  try {
+    adf = JSON.parse(res.data?.body?.atlas_doc_format?.value ?? '') as AdfNode;
+  } catch {
+    return fail('CONFLUENCE_ERROR', 'The page body could not be read.');
+  }
+  return roundFromAdf(adf, ref.pageId, res.data?.title ?? '');
 }
 
 // ---------------------------------------------------------------------------
@@ -420,16 +402,19 @@ export function buildDecisionDocument(input: PublishInput): { type: 'doc'; versi
     paragraph(`Snapshot code: ${result.snapshotCode ?? 'none (no plan was produced)'}`),
     paragraph('These numbers come from the costs, team budgets and priorities entered in Cutline. They are a planning aid, not financial or legal advice.'),
   );
-  const fundedRows = result.funded.map((f) => [
-    f.issueKey,
-    f.title,
-    formatCentsExact(f.costCents),
-    Object.entries(f.copayCentsByDept)
+  const fundedRows = result.funded.map((f) => {
+    const payers = Object.entries(f.copayCentsByDept)
       .filter(([, v]) => v > 0)
       .map(([d, v]) => `${name(d)} ${formatCentsExact(v)}`)
-      .join(', '),
-    f.pulledInAsBlockerFor.length > 0 ? `Required by ${f.pulledInAsBlockerFor.join(', ')}` : '',
-  ]);
+      .join(', ');
+    return [
+      f.issueKey,
+      f.title,
+      formatCentsExact(f.costCents),
+      f.costCents === 0 && payers === '' ? 'No cost split ($0.00)' : payers,
+      f.pulledInAsBlockerFor.length > 0 ? `Required by ${f.pulledInAsBlockerFor.join(', ')}` : '',
+    ];
+  });
   const ledgerRows = round.departments.map((d) => [
     d.name,
     formatCentsExact(d.budgetShareCents),
