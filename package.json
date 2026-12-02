@@ -16,7 +16,7 @@
     "build:panel": "vite build --config vite.panel.config.ts",
     "build": "npm run build:board && npm run build:panel",
     "lint:forge": "forge lint",
-    "check": "npm run typecheck && npm test && npm run test:parity && npm run build && npm run lint:forge"
+    "check": "npm run typecheck && npm run build && npm test && npm run test:parity && npm run lint:forge"
   },
   "dependencies": {
     "@forge/api": "8.5.1",

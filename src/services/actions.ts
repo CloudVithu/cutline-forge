@@ -334,6 +334,22 @@ export function explainInRound(round: PlanningRound, label: string, key: string,
       requiredTrim: cf!.requiredTrimCents === null ? null : formatCentsExact(cf!.requiredTrimCents),
       solverCalls: cf!.solverCalls,
       exactShareCentsByTeam: funded?.exactShareCentsByDept ?? null,
+      issueKey: epic.issueKey,
+      title: epic.title,
+      costCents: epic.costCents,
+      funded: Boolean(funded),
+      selectionStep: funded?.selectionStep ?? null,
+      fundedCount: res.fundedIds.length,
+      totalInitiatives: round.initiatives.length,
+      pulledInAsBlockerFor: funded?.pulledInAsBlockerFor ?? [],
+      copayByTeam: funded
+        ? round.departments
+            .filter((d) => (funded.copayCentsByDept[d.id] ?? 0) > 0)
+            .map((d) => ({ departmentId: d.id, team: d.name, cents: funded.copayCentsByDept[d.id]!, formatted: formatCentsExact(funded.copayCentsByDept[d.id]!) }))
+        : [],
+      maxFundableCostCents: cf!.maxFundableCostCents,
+      requiredTrimCents: cf!.requiredTrimCents,
+      teamIndexById: Object.fromEntries(round.departments.map((d, i) => [d.id, i])),
       note: 'The trim target is a checked boundary (funded at that cost, not funded one dollar more). Equal-shares results are not guaranteed to be monotone in cost.',
     },
   };

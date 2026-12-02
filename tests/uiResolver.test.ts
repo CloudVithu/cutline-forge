@@ -595,7 +595,12 @@ describe('shared project access guard', () => {
       const s = await withSharedRound(opts);
       const before = JSON.stringify([...s.store.data.entries()]);
       const r = await call(s.h);
-      expect(r).toEqual({ ok: false, code: 'PERMISSION_DENIED', message: 'You do not have access to the whole OPS cutline, so Cutline cannot show or use it for you.' });
+      expect(r).toEqual({
+        ok: false,
+        code: 'PERMISSION_DENIED',
+        message:
+          'You cannot use the saved OPS cutline: either you cannot view every work item in it, or one of its work items was deleted or moved. A project admin can re-scan the project and save the cutline again.',
+      });
       expect(JSON.stringify(r)).not.toContain(hiddenTitle);
       expect(JSON.stringify([...s.store.data.entries()])).toBe(before);
       expect(s.backend.writes()).toHaveLength(0);

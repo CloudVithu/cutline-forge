@@ -23,13 +23,13 @@ import {
   publishCutlineDecisionToConfluence,
 } from '../adapters/confluenceAdapter';
 import { isNeedsAuthenticationError, type ProductApi } from '../adapters/productApi';
-import { computeEpicCounterfactuals } from '../engine/counterfactuals';
+import { computeBudgetCurve, computeEpicCounterfactuals } from '../engine/counterfactuals';
 import { auditRound, computeNaiveBaseline } from '../engine/fairnessAudit';
 import { DeadlineExceededError, solveCutline } from '../engine/mesDag';
 import { formatCents } from '../engine/money';
 import { buildRoundModel } from '../engine/roundModel';
 import { PRESETS, clonePresetRound, getPreset } from '../presets';
-import { MAX_CENTS, type PlanningRound } from '../types/cutline';
+import { MAX_CENTS, type BudgetBreakpointPoint, type CutlineAllocationResult, type EpicCounterfactual, type PlanningRound } from '../types/cutline';
 import type { BallotRecord, ProjectBallotsRecord, ProjectRoundRecord, WorkingOrigin, WorkingRoundRecord } from '../types/workspace';
 import {
   explainInRound,
@@ -80,11 +80,68 @@ function dollarsToCents(v: unknown, name: string): number {
   return cents;
 }
 
-/** Evaluation bundle sent to the UI. */
-export function evaluate(round: PlanningRound, deadlineAt: number) {
+/** Above this many deferred epics, trim targets are computed on demand instead. */
+export const MAX_EAGER_COUNTERFACTUALS = 25;
+const COUNTERFACTUAL_SLICE_MS = 8_000;
+const CURVE_SLICE_MS = 3_000;
+
+interface Enrichment {
+  counterfactuals: EpicCounterfactual[];
+  counterfactualsComplete: boolean;
+  budgetCurve: BudgetBreakpointPoint[];
+}
+
+/** Results are deterministic per plan, so they are cached by snapshot code. */
+const enrichmentCache = new Map<string, Enrichment>();
+
+/** Trim targets for the given deferred epics, stopping (with partial results) when time runs out. */
+export function deferredCounterfactuals(
+  round: PlanningRound,
+  result: CutlineAllocationResult,
+  ids: readonly string[],
+  deadlineAt: number,
+): { counterfactuals: EpicCounterfactual[]; complete: boolean } {
+  const out: EpicCounterfactual[] = [];
+  for (const id of ids) {
+    try {
+      out.push(...computeEpicCounterfactuals(round, result, { onlyIds: [id], deadlineAt }));
+    } catch (e) {
+      if (e instanceof DeadlineExceededError) return { counterfactuals: out, complete: false };
+      throw e;
+    }
+  }
+  return { counterfactuals: out, complete: true };
+}
+
+function enrich(round: PlanningRound, result: CutlineAllocationResult, deadlineAt: number, now: () => number): Enrichment {
+  const cacheKey = result.snapshotCode;
+  const hit = cacheKey ? enrichmentCache.get(cacheKey) : undefined;
+  if (hit) return hit;
+  let budgetCurve: BudgetBreakpointPoint[] = [];
+  let curveComplete = true;
+  try {
+    budgetCurve = computeBudgetCurve(round, 21, Math.min(deadlineAt, now() + CURVE_SLICE_MS));
+  } catch (e) {
+    if (!(e instanceof DeadlineExceededError)) throw e;
+    curveComplete = false;
+  }
+  const eager = result.unfundedIds.length <= MAX_EAGER_COUNTERFACTUALS;
+  const cf = eager
+    ? deferredCounterfactuals(round, result, result.unfundedIds, Math.min(deadlineAt, now() + COUNTERFACTUAL_SLICE_MS))
+    : { counterfactuals: [], complete: false };
+  const out: Enrichment = { counterfactuals: cf.counterfactuals, counterfactualsComplete: cf.complete, budgetCurve };
+  if (cacheKey && cf.complete && curveComplete) {
+    if (enrichmentCache.size >= 32) enrichmentCache.delete(enrichmentCache.keys().next().value!);
+    enrichmentCache.set(cacheKey, out);
+  }
+  return out;
+}
+
+/** Evaluation bundle sent to the UI: result, audit, naive comparison, trim targets and the budget curve. */
+export function evaluate(round: PlanningRound, deadlineAt: number, now: () => number = Date.now) {
   const result = solveCutline(round, { deadlineAt });
-  if (!result.ok) return { result, audit: null, naive: null };
-  return { result, audit: auditRound(round, result), naive: computeNaiveBaseline(round) };
+  if (!result.ok) return { result, audit: null, naive: null, counterfactuals: [], counterfactualsComplete: true, budgetCurve: [] };
+  return { result, audit: auditRound(round, result), naive: computeNaiveBaseline(round), ...enrich(round, result, deadlineAt, now) };
 }
 
 export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
@@ -116,6 +173,8 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
 
   const caller = (ctx: InvocationContext) => resolveCallerAccountId(ctx, api);
   const envFor = (accountId: string | null): ActionEnv => ({ store, accountId, now });
+
+  const canUndo = async (accountId: string | null) => (accountId ? (await store.get(undoKey(accountId))) !== undefined : false);
 
   async function requireCaller(ctx: InvocationContext): Promise<string> {
     const id = await caller(ctx);
@@ -171,7 +230,10 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
     projectKey: string,
     round: PlanningRound,
   ): Promise<{ ok: true; profile: CallerProfile } | HandlerResult> {
-    const denied = fail('PERMISSION_DENIED', `You do not have access to the whole ${projectKey} cutline, so Cutline cannot show or use it for you.`);
+    const denied = fail(
+      'PERMISSION_DENIED',
+      `You cannot use the saved ${projectKey} cutline: either you cannot view every work item in it, or one of its work items was deleted or moved. A project admin can re-scan the project and save the cutline again.`,
+    );
     const prof = await getCallerProfile(api, projectKey);
     if (!prof.ok || !prof.profile.canBrowse) return denied;
     if (round.source !== 'live') return { ok: true, profile: prof.profile };
@@ -205,7 +267,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
     const presets = PRESETS.map((p) => ({ id: p.id, title: p.title, summary: p.summary }));
     const saved = await readWorkingRound(envFor(accountId));
     if (!saved?.round) return { presets, active: null };
-    return { presets, active: { presetId: saved.presetId, round: saved.round, ...evaluate(saved.round, deadlineAt) } };
+    return { presets, active: { presetId: saved.presetId, round: saved.round, ...evaluate(saved.round, deadlineAt, now) } };
   }
 
   const handlers: Record<string, Handler> = {
@@ -240,7 +302,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
             projectKey: working.projectKey,
             warnings: working.warnings,
             round: working.round,
-            ...evaluate(working.round, deadlineAt),
+            ...evaluate(working.round, deadlineAt, now),
           }
         : null;
       let project = null;
@@ -282,7 +344,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       const round = clonePresetRound(presetId);
       if (!round) return fail('INVALID_INPUT', `There is no example called "${presetId}".`);
       await saveWorking(accountId, round, 'preset', { presetId });
-      return { ok: true, round, ...evaluate(round, deadlineAt) };
+      return { ok: true, round, canUndo: await canUndo(accountId), ...evaluate(round, deadlineAt, now) };
     }),
 
     scanLiveJiraProject: guarded(async (p, ctx, deadlineAt) => {
@@ -303,7 +365,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       );
       if (!scan.ok) return fail(scan.code, scan.message);
       await saveWorking(accountId, scan.round, 'jira-scan', { projectKey, warnings: scan.scanWarnings });
-      return { ok: true, round: scan.round, warnings: scan.scanWarnings, issueSource: scan.issueSource, ...evaluate(scan.round, deadlineAt) };
+      return { ok: true, round: scan.round, warnings: scan.scanWarnings, issueSource: scan.issueSource, canUndo: await canUndo(accountId), ...evaluate(scan.round, deadlineAt, now) };
     }),
 
     importConfluenceQbrPage: guarded(async (p, ctx, deadlineAt) => {
@@ -313,7 +375,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       const imp = await importRoundFromConfluencePage(ref, api);
       if (!imp.ok) return fail(imp.code, imp.message);
       await saveWorking(accountId, imp.round, 'confluence-import', { sourcePageId: imp.pageId, warnings: imp.importWarnings });
-      return { ok: true, round: imp.round, warnings: imp.importWarnings, pageTitle: imp.pageTitle, ...evaluate(imp.round, deadlineAt) };
+      return { ok: true, round: imp.round, warnings: imp.importWarnings, pageTitle: imp.pageTitle, canUndo: await canUndo(accountId), ...evaluate(imp.round, deadlineAt, now) };
     }),
 
     updateRoundParameters: guarded(async (p, ctx, deadlineAt) => {
@@ -334,6 +396,20 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
         if (!x) throw new InputError(`${id} is not in this plan.`);
         x.costCents = dollarsToCents(v, `The cost of ${id}`);
       }
+      const deptPoints = (p.departmentPoints ?? {}) as Record<string, unknown>;
+      for (const [deptId, raw] of Object.entries(deptPoints)) {
+        if (!round.departments.some((d) => d.id === deptId)) throw new InputError(`Team ${deptId} is not in this plan.`);
+        if (raw === null || typeof raw !== 'object') throw new InputError(`Points for ${deptId} must be a list of epic points.`);
+        const pts = sanitizePoints(raw as Record<string, unknown>);
+        const unknown = Object.keys(pts).filter((id) => !round.initiatives.some((x) => x.id === id));
+        if (unknown.length > 0) throw new InputError(`Not in this plan: ${unknown.join(', ')}.`);
+        // Replaces this team's points on every epic: epics it does not list get 0.
+        for (const x of round.initiatives) {
+          const v = pts[x.id] ?? 0;
+          if (v > 0) x.rawDepartmentPoints[deptId] = v;
+          else delete x.rawDepartmentPoints[deptId];
+        }
+      }
       const shares = p.departmentShareDollars as Record<string, unknown> | undefined;
       if (shares && Object.keys(shares).length > 0) {
         for (const [id, v] of Object.entries(shares)) {
@@ -352,7 +428,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       const built = buildRoundModel(round);
       if (!built.ok && built.code === 'INVALID_INPUT') return fail('INVALID_INPUT', built.message);
       await saveWorking(accountId, round, saved.origin, saved);
-      return { ok: true, round, ...evaluate(round, deadlineAt) };
+      return { ok: true, round, canUndo: await canUndo(accountId), ...evaluate(round, deadlineAt, now) };
     }),
 
     simulateScopeTrimOnCopy: guarded(async (p, ctx, deadlineAt) => {
@@ -367,13 +443,14 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       const oldCost = x.costCents;
       x.costCents = dollarsToCents(p.newCostDollars, 'The new cost');
       await saveWorking(accountId, round, saved.origin, saved);
-      const after = evaluate(round, deadlineAt);
+      const after = evaluate(round, deadlineAt, now);
       const wasFunded = before.ok && before.fundedIds.includes(x.id);
       const isFunded = after.result.ok && after.result.fundedIds.includes(x.id);
       return {
         ok: true,
         message: `On your working copy, ${x.issueKey} went from ${formatCents(oldCost)} to ${formatCents(x.costCents)} and is now ${isFunded ? 'funded' : 'below the cutline'}${wasFunded === isFunded ? ' (no change)' : ''}. Use Undo to go back. Nothing was changed in Jira.`,
         round,
+        canUndo: await canUndo(accountId),
         ...after,
       };
     }),
@@ -385,7 +462,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       await registerAccount(store, accountId, now);
       await store.set(workingKey(accountId), prev);
       await store.delete(undoKey(accountId));
-      return { ok: true, round: prev.round, ...evaluate(prev.round, deadlineAt) };
+      return { ok: true, round: prev.round, canUndo: await canUndo(accountId), ...evaluate(prev.round, deadlineAt, now) };
     }),
 
     submitDepartmentBallot: guarded(async (p, ctx, deadlineAt) => {
@@ -407,7 +484,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       ballots.ballots[accountId] = { accountId, displayName: prof.profile.displayName, departmentId, pointsByInitiative: points, updatedAt: iso() };
       await store.set(projectBallotsKey(projectKey), ballots);
       const eff = await effectiveProjectRound(projectKey);
-      return { ok: true, notes: eff!.notes, round: eff!.round, ...evaluate(eff!.round, deadlineAt) };
+      return { ok: true, notes: eff!.notes, round: eff!.round, ...evaluate(eff!.round, deadlineAt, now) };
     }),
 
     saveProjectCutline: guarded(async (p, ctx) => {
@@ -462,7 +539,8 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
         createdKeys: seeded.createdKeys,
         warnings: seeded.warnings,
         round: seeded.round,
-        ...evaluate(seeded.round, deadlineAt),
+        canUndo: await canUndo(accountId),
+        ...evaluate(seeded.round, deadlineAt, now),
       };
     }),
 
@@ -551,8 +629,21 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
         notes: eff.notes,
         savedBy: eff.record.savedBy?.displayName ?? null,
         savedAt: eff.record.savedAt,
-        ...evaluate(eff.round, deadlineAt),
+        canUndo: await canUndo(accountId),
+        ...evaluate(eff.round, deadlineAt, now),
       };
+    }),
+
+    computeDeferredCounterfactuals: guarded(async (p, ctx, deadlineAt) => {
+      const accountId = await requireCaller(ctx);
+      const saved = await readWorkingRound(envFor(accountId));
+      if (!saved) return fail('NO_WORKING_COPY', 'Load an example, scan a project or import a page first.');
+      const result = solveCutline(saved.round, { deadlineAt });
+      if (!result.ok) return fail(result.code, result.message);
+      const wanted = Array.isArray(p.initiativeIds) ? p.initiativeIds.map(String) : result.unfundedIds;
+      const ids = wanted.filter((id) => result.unfundedIds.includes(id)).slice(0, 40);
+      const cf = deferredCounterfactuals(saved.round, result, ids, deadlineAt);
+      return { ok: true, counterfactuals: cf.counterfactuals, complete: cf.complete };
     }),
 
     getEpicFundingPanel: guarded(async (p, ctx, deadlineAt) => epicPanel(p, ctx, deadlineAt)),
@@ -619,6 +710,7 @@ export const RESOLVER_FUNCTIONS = [
   'syncCutlineToJira',
   'publishToConfluence',
   'loadProjectCutline',
+  'computeDeferredCounterfactuals',
   'getEpicFundingPanel',
   'deleteMyWorkingData',
   'clearProjectCutline',
