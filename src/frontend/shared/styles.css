@@ -1,0 +1,194 @@
+:root {
+  --ink: #172b4d;
+  --ink-soft: #44546f;
+  --ink-faint: #626f86;
+  --line: #dcdfe4;
+  --surface: #ffffff;
+  --surface-sunk: #f7f8f9;
+  --brand: #0c66e4;
+  --good: #216e4e;
+  --good-bg: #dcfff1;
+  --warn: #a54800;
+  --warn-bg: #fff7d6;
+  --bad: #ae2e24;
+  --bad-bg: #ffeceb;
+  --cut: #c9372c;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.page {
+  padding: 16px 20px 32px;
+  max-width: 1200px;
+}
+
+h1 {
+  font-size: 20px;
+  font-weight: 650;
+  margin: 0 0 4px;
+}
+
+h2 {
+  font-size: 15px;
+  font-weight: 650;
+  margin: 24px 0 8px;
+}
+
+.lede {
+  color: var(--ink-soft);
+  margin: 0 0 16px;
+  max-width: 70ch;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+select,
+button {
+  font: inherit;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+button {
+  cursor: pointer;
+  background: var(--surface-sunk);
+}
+
+button.primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.headline {
+  font-size: 18px;
+  font-weight: 650;
+  padding: 12px 14px;
+  border-left: 4px solid var(--brand);
+  background: var(--surface-sunk);
+  margin: 0 0 8px;
+}
+
+.muted {
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+td.num,
+th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+tr.cutline td {
+  border-bottom: 2px dashed var(--cut);
+}
+
+.pill {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pill.funded {
+  background: var(--good-bg);
+  color: var(--good);
+}
+
+.pill.deferred {
+  background: var(--surface-sunk);
+  color: var(--ink-soft);
+}
+
+.pill.blocker {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+}
+
+.card {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 14px;
+}
+
+.card ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.problem {
+  color: var(--bad);
+}
+
+.ok {
+  color: var(--good);
+}
+
+.code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.summary {
+  white-space: pre-line;
+}
+
+.error {
+  background: var(--bad-bg);
+  color: var(--bad);
+  padding: 10px 12px;
+  border-radius: 4px;
+}

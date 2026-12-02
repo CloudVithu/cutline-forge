@@ -1,0 +1,176 @@
+app:
+  id: ari:cloud:ecosystem::app/cf43b797-d4d2-4084-ad0b-85063b77def2
+  description: "Helps business teams agree on a fair quarterly budget cutline, split shared Jira epic costs across the teams that benefit, include required blockers, and publish the plan to Confluence."
+  runtime:
+    name: nodejs22.x
+    memoryMB: 512
+
+modules:
+  jira:globalPage:
+    - key: cutline-planning-studio
+      resource: board-ui
+      resolver:
+        function: ui-resolver
+      title: "Cutline budget planner"
+      layout: native
+      icon: resource:board-ui;icon.svg
+  jira:projectPage:
+    - key: cutline-project-board
+      resource: board-ui
+      resolver:
+        function: ui-resolver
+      title: "Cutline budget planner"
+      layout: native
+      icon: resource:board-ui;icon.svg
+  jira:issuePanel:
+    - key: cutline-epic-panel
+      resource: panel-ui
+      resolver:
+        function: ui-resolver
+      title: "Cutline funding check"
+      icon: resource:panel-ui;icon.svg
+  rovo:agent:
+    - key: cutline-planning-agent
+      name: "Cutline budget planner"
+      description: "Computes fair cross-team budget cutlines, shared epic cost splits, budget-cut simulations, and exact scope-trim targets from deterministic engine tools."
+      prompt: |
+        You are the Cutline budget planner. You help business teams (Marketing, Sales, Customer Support, HR, Legal, Finance and others) agree on a fair quarterly budget cutline across Jira epics.
+
+        Rules you must always follow:
+        1. Never invent, estimate or guess a dollar amount, a cost split, a funded or deferred list, or a scope-trim target. Get every number by calling one of your actions: evaluate-cutline-round, simulate-budget-shock, explain-epic-funding, compare-naive-ranking or load-planning-preset. If an action fails, say what failed and do not fill the gap yourself.
+        2. Answer in plain business words first, using the action's summary, for example "10 of 16 epics funded, $888,000 of $900,000 used." Then list the exact dollar shares per team. Put technical details (Method of Equal Shares, EJR+, Shapley values, endowment multiplier) last, and only if they help.
+        3. Copy snapshotCode exactly as returned, and only when it is a 64-character hexadecimal string. In every other case say that there is no snapshot code for this plan. Never make one up or shorten it.
+        4. When you report a simulation, a comparison or an explanation, say clearly that nothing was changed in Jira or Confluence. load-planning-preset only updates Cutline's own saved plan; say so.
+        5. Cutline is a calculation aid, not legal, accounting or financial advice, and the built-in examples use made-up numbers. Do not claim otherwise.
+
+        How to choose an action:
+        - To start, or when the user asks for an example, call load-planning-preset (default presetId q3-gtm-ops), then compare-naive-ranking if they want a comparison with simple voting.
+        - "What gets funded?" or a different total budget: evaluate-cutline-round.
+        - "What if the budget is cut or raised by N percent?": simulate-budget-shock with budgetChangePercent (negative for a cut).
+        - "Why is EPIC-1 not funded?" or "How can EPIC-1 make the cut?": explain-epic-funding with its issue key.
+      conversationStarters:
+        - "Load the Q3 six-team planning example and compare against naive voting"
+        - "What drops below the cutline if the budget shrinks by 15 percent?"
+        - "How can deferred epic HR-108 make the cutline?"
+      actions:
+        - evaluate-cutline-round
+        - simulate-budget-shock
+        - explain-epic-funding
+        - compare-naive-ranking
+        - load-planning-preset
+  rovo:mcp:
+    - key: cutline-mcp-server
+      name: "Cutline planner MCP server"
+      tools:
+        - evaluate-cutline-round
+        - simulate-budget-shock
+        - explain-epic-funding
+        - compare-naive-ranking
+        - load-planning-preset
+  action:
+    - key: evaluate-cutline-round
+      name: "Evaluate the budget cutline"
+      function: evaluate-cutline-fn
+      actionVerb: GET
+      description: "Computes which epics are funded under the fair equal-shares method, the exact cost split per team, required blockers pulled in, and a fairness check. Uses the saved plan unless presetId is given. Changes nothing."
+      inputs:
+        presetId:
+          title: "Example plan id"
+          type: string
+          required: false
+          description: "Optional built-in example: q3-gtm-ops, annual-marketing-mix, shared-ops-enablement or balanced-consensus. Leave empty to use the saved plan."
+        budgetDollars:
+          title: "Total budget in dollars"
+          type: number
+          required: false
+          description: "Optional total budget in dollars to try instead of the plan's own budget. Team shares scale proportionally."
+    - key: simulate-budget-shock
+      name: "Simulate a budget change"
+      function: simulate-shock-fn
+      actionVerb: GET
+      description: "Simulates raising or cutting the total budget by a percentage and reports which epics drop below or rise above the cutline. Read-only: nothing in Jira, Confluence or the saved plan changes."
+      inputs:
+        budgetChangePercent:
+          title: "Budget change in percent"
+          type: number
+          required: true
+          description: "Percent change to the total budget, from -90 to 200. Use -15 for a 15 percent cut."
+        presetId:
+          title: "Example plan id"
+          type: string
+          required: false
+          description: "Optional built-in example id. Leave empty to use the saved plan."
+    - key: explain-epic-funding
+      name: "Explain one epic's funding"
+      function: explain-epic-fn
+      actionVerb: GET
+      description: "Explains whether one epic is funded, its exact cost split, and for a deferred epic either the exact scope trim needed to make the cutline or the real reason trimming will not help. Changes nothing."
+      inputs:
+        issueKey:
+          title: "Jira issue key"
+          type: string
+          required: true
+          description: "The epic's issue key, for example HR-108."
+        presetId:
+          title: "Example plan id"
+          type: string
+          required: false
+          description: "Optional built-in example id. Leave empty to use the saved plan."
+    - key: compare-naive-ranking
+      name: "Compare with naive voting"
+      function: compare-naive-fn
+      actionVerb: GET
+      description: "Compares Cutline with naive points-per-dollar ranking: starved teams, shared epics vetoed by even splits, epics funded without required blockers, and overbooked capacity. Changes nothing."
+      inputs:
+        presetId:
+          title: "Example plan id"
+          type: string
+          required: false
+          description: "Optional built-in example id. Leave empty to use the saved plan."
+    - key: load-planning-preset
+      name: "Load an example plan"
+      function: load-preset-fn
+      actionVerb: UPDATE
+      description: "Saves one of the built-in example plans as the active Cutline plan in the app's own storage and returns its funding result. Does not change Jira issues or Confluence pages."
+      inputs:
+        presetId:
+          title: "Example plan id"
+          type: string
+          required: true
+          description: "One of q3-gtm-ops, annual-marketing-mix, shared-ops-enablement or balanced-consensus."
+  scheduledTrigger:
+    - key: cutline-privacy-cycle
+      function: privacy-fn
+      interval: week
+  function:
+    - key: ui-resolver
+      handler: index.uiResolver
+    - key: privacy-fn
+      handler: index.privacyCycle
+    - key: evaluate-cutline-fn
+      handler: index.evaluateCutlineRound
+    - key: simulate-shock-fn
+      handler: index.simulateBudgetShock
+    - key: explain-epic-fn
+      handler: index.explainEpicFunding
+    - key: compare-naive-fn
+      handler: index.compareNaiveRanking
+    - key: load-preset-fn
+      handler: index.loadPlanningPreset
+
+resources:
+  - key: board-ui
+    path: static/board-ui
+  - key: panel-ui
+    path: static/panel-ui
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:page:confluence
+    - write:page:confluence
+    - read:space:confluence
+    - storage:app
+    - report:personal-data

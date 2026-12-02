@@ -1,0 +1,7 @@
+node_modules/
+.parity-build/
+.forge/
+*.log
+__pycache__/
+.env
+.impeccable/

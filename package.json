@@ -1,0 +1,40 @@
+{
+  "name": "cutline-forge",
+  "version": "0.1.0",
+  "description": "Cutline for Jira & Confluence: fair quarterly budget cutlines for business teams.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:parity": "/home/stark/miniconda3/bin/python scripts/verify_mes_parity.py",
+    "build:board": "vite build --config vite.board.config.ts",
+    "build:panel": "vite build --config vite.panel.config.ts",
+    "build": "npm run build:board && npm run build:panel",
+    "lint:forge": "forge lint",
+    "check": "npm run typecheck && npm test && npm run test:parity && npm run build && npm run lint:forge"
+  },
+  "dependencies": {
+    "@forge/api": "8.5.1",
+    "@forge/bridge": "7.4.0",
+    "@forge/kvs": "2.1.3",
+    "@forge/resolver": "2.0.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3",
+    "vite": "8.3.8",
+    "vitest": "5.1.1"
+  },
+  "overrides": {
+    "prosemirror-view": "1.42.3"
+  }
+}
