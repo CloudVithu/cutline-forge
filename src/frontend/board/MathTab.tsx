@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { formatCentsExact } from '../../engine/money';
 import type { CutlineAllocationResult, EpicCounterfactual, FairnessAuditResult, PlanningRound } from '../../types/cutline';
 import type { BootstrapState } from '../shared/types';
@@ -56,6 +56,10 @@ export function MathTab({ round, result, audit, counterfactuals, projectKey, boo
   const [spaceId, setSpaceId] = useState('');
   const [pageTitle, setPageTitle] = useState(`Cutline decision: ${round.title}`);
   const [existingPageId, setExistingPageId] = useState('');
+  // A new plan gets a fresh default page title.
+  useEffect(() => {
+    setPageTitle(`Cutline decision: ${round.title}`);
+  }, [round.title]);
 
   const isPreset = round.source === 'preset';
   const summaryJson = JSON.stringify(

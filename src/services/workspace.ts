@@ -484,7 +484,11 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       ballots.ballots[accountId] = { accountId, displayName: prof.profile.displayName, departmentId, pointsByInitiative: points, updatedAt: iso() };
       await store.set(projectBallotsKey(projectKey), ballots);
       const eff = await effectiveProjectRound(projectKey);
-      return { ok: true, notes: eff!.notes, round: eff!.round, ...evaluate(eff!.round, deadlineAt, now) };
+      const working = await readWorkingRound(envFor(accountId));
+      if (working?.origin === 'project-cutline' && working.projectKey === projectKey) {
+        await saveWorking(accountId, eff!.round, 'project-cutline', { projectKey, warnings: eff!.notes });
+      }
+      return { ok: true, notes: eff!.notes, round: eff!.round, canUndo: await canUndo(accountId), ...evaluate(eff!.round, deadlineAt, now) };
     }),
 
     saveProjectCutline: guarded(async (p, ctx) => {
@@ -668,7 +672,14 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
     let label = '';
     if (PROJECT_KEY_PATTERN.test(projectKey)) {
       const eff = await effectiveProjectRound(projectKey);
-      if (eff && eff.round.initiatives.some((x) => x.issueKey === issueKey)) {
+      // The explanation can name other epics in the shared plan (blockers,
+      // option-group holders), so the viewer must be allowed the whole plan.
+      // If not, fall back to their own working copy.
+      if (
+        eff &&
+        eff.round.initiatives.some((x) => x.issueKey === issueKey) &&
+        !isDenied(await requireSharedProjectAccess(projectKey, eff.round))
+      ) {
         round = eff.round;
         label = `the shared ${projectKey} cutline`;
       }

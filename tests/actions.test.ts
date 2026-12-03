@@ -264,7 +264,7 @@ describe('privacy cycle', () => {
       },
     });
     expect(batches).toEqual([90, 90, 20]);
-    expect(out).toEqual({ reported: 200, closed: 3, updated: 0 });
+    expect(out).toEqual({ reported: 200, closed: 3, updated: 0, failedBatches: 0 });
     // acc-0 sorts first, so it is the first account in the first batch.
     expect(await store.get(accountKey('acc-0'))).toBeUndefined();
     expect(await store.get(accountKey('acc-1'))).toBeDefined();
@@ -279,7 +279,7 @@ describe('privacy cycle', () => {
         return [];
       },
     });
-    expect(out).toEqual({ reported: 0, closed: 0, updated: 0 });
+    expect(out).toEqual({ reported: 0, closed: 0, updated: 0, failedBatches: 0 });
     expect(called).toBe(false);
   });
 });

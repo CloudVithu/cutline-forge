@@ -10,8 +10,11 @@
  */
 import type { ProjectBallotsRecord, ProjectRoundRecord } from '../types/workspace';
 import {
+  ACCOUNT_ID_PATTERN,
   ACCOUNT_PREFIX,
   LEGACY_ACTIVE_ROUND_KEY,
+  UNDO_PREFIX,
+  WORKING_PREFIX,
   PROJECT_BALLOTS_PREFIX,
   PROJECT_ROUND_PREFIX,
   accountKey,
@@ -95,10 +98,51 @@ export async function refreshUpdatedAccount(store: CutlineStore, accountId: stri
   return changed;
 }
 
-/** Reports in batches of 90 (the platform limit), purges closed accounts and scrubs names of updated ones. */
-export async function runPrivacyCycle(deps: { store: CutlineStore; report: ReportFn }): Promise<{ reported: number; closed: number; updated: number }> {
+/**
+ * Finds account ids that appear in stored records but not in the registry
+ * (for example after a write was interrupted between the registry entry and
+ * the record) and registers them, so nothing personal goes unreported.
+ */
+export async function sweepUnregisteredAccounts(store: CutlineStore, now: () => number = Date.now): Promise<string[]> {
+  const registered = new Set<string>();
+  for (const key of await store.listKeys(ACCOUNT_PREFIX)) registered.add(key.slice(ACCOUNT_PREFIX.length));
+  const found = new Set<string>();
+  for (const prefix of [WORKING_PREFIX, UNDO_PREFIX]) {
+    for (const key of await store.listKeys(prefix)) found.add(key.slice(prefix.length));
+  }
+  for (const key of await store.listKeys(PROJECT_BALLOTS_PREFIX)) {
+    const rec = await store.get<ProjectBallotsRecord>(key);
+    for (const id of Object.keys(rec?.ballots ?? {})) found.add(id);
+  }
+  for (const key of await store.listKeys(PROJECT_ROUND_PREFIX)) {
+    const rec = await store.get<ProjectRoundRecord>(key);
+    if (rec?.savedBy?.accountId) found.add(rec.savedBy.accountId);
+  }
+  const added: string[] = [];
+  for (const id of [...found].sort()) {
+    if (registered.has(id) || !ACCOUNT_ID_PATTERN.test(id)) continue;
+    await registerAccount(store, id, now);
+    added.push(id);
+  }
+  return added;
+}
+
+export interface PrivacyCycleCounts {
+  reported: number;
+  closed: number;
+  updated: number;
+  failedBatches: number;
+}
+
+/**
+ * Reports in batches of 90 (the platform limit), purges closed accounts and
+ * scrubs names of updated ones. A failing batch is counted and skipped; the
+ * next week's run retries it. Returns counts only, never ids or names.
+ */
+export async function runPrivacyCycle(deps: { store: CutlineStore; report: ReportFn; now?: () => number }): Promise<PrivacyCycleCounts> {
   const { store, report } = deps;
   await store.delete(LEGACY_ACTIVE_ROUND_KEY);
+  await sweepUnregisteredAccounts(store, deps.now);
   const accounts: StoredAccount[] = [];
   for (const key of await store.listKeys(ACCOUNT_PREFIX)) {
     const rec = await store.get<StoredAccount>(key);
@@ -106,8 +150,15 @@ export async function runPrivacyCycle(deps: { store: CutlineStore; report: Repor
   }
   let closed = 0;
   let updated = 0;
+  let failedBatches = 0;
   for (let i = 0; i < accounts.length; i += 90) {
-    const updates = await report(accounts.slice(i, i + 90));
+    let updates: Awaited<ReturnType<ReportFn>>;
+    try {
+      updates = await report(accounts.slice(i, i + 90));
+    } catch {
+      failedBatches++;
+      continue;
+    }
     for (const u of updates) {
       if (u.status === 'closed') {
         await purgeAccount(store, u.accountId);
@@ -118,5 +169,5 @@ export async function runPrivacyCycle(deps: { store: CutlineStore; report: Repor
       }
     }
   }
-  return { reported: accounts.length, closed, updated };
+  return { reported: accounts.length, closed, updated, failedBatches };
 }

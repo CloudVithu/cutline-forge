@@ -270,7 +270,7 @@ export function App() {
                   onBallot={async (projectKey, departmentId, points) => {
                     await withBusy('Submitting the ballot', async () => {
                       const r = await api.ballot(projectKey, departmentId, points);
-                      if (r.ok) setNotice({ kind: 'good', text: `Ballot recorded for ${projectKey}. ${(r.notes ?? []).join(' ')}` });
+                      if (r.ok) applyPlan(r, 'project-cutline', `Ballot recorded for ${projectKey}. ${(r.notes ?? []).join(' ')}`.trim(), projectKey);
                       else setNotice({ kind: 'bad', text: r.message ?? 'The ballot was not recorded.' });
                     });
                     await refreshBoot();

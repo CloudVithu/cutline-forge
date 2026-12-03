@@ -69,6 +69,8 @@ Start with `b[i] = budgetShareCents[i] * lambda` and `W` empty. Repeat:
    `rho_k = (C - sum_{j<k} b[j]) / sum_{j>=k} U_j <= tau_k`. Then
    `rho = rho_k`, teams before k pay their whole budget, and teams from k
    on pay `rho * U_i`. Payments add up to exactly C.
+   Only teams with money left can back a bundle, so with a $0 budget
+   nothing is funded, not even a free epic.
 5. **Pick** the affordable candidate with the smallest rho; ties go to larger
    `sum over all teams of U_i`, then smaller C, then the smaller sorted
    member list joined by `,`. Stop when nothing is affordable.

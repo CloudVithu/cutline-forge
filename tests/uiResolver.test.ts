@@ -491,7 +491,7 @@ describe('personal data', () => {
       },
     });
     expect(reported.sort()).toEqual(['acc-alice', 'acc-bob']);
-    expect(out).toEqual({ reported: 2, closed: 1, updated: 0 });
+    expect(out).toEqual({ reported: 2, closed: 1, updated: 0, failedBatches: 0 });
     expect(await store.listKeys(ACCOUNT_PREFIX)).toEqual([accountKey('acc-bob')]);
     expect(JSON.stringify([...store.data.values()])).not.toContain('Alice Admin');
     expect(JSON.stringify([...store.data.values()])).not.toContain('acc-alice');
@@ -687,7 +687,7 @@ describe('privacy: updated profiles', () => {
   it('replaces cached names of updated accounts but keeps their ballots and registry entry', async () => {
     const store = await namedStore();
     const out = await runPrivacyCycle({ store, report: async () => [{ accountId: 'acc-alice', status: 'updated' }] });
-    expect(out).toEqual({ reported: 2, closed: 0, updated: 1 });
+    expect(out).toEqual({ reported: 2, closed: 0, updated: 1, failedBatches: 0 });
     const ballots = (await store.get<ProjectBallotsRecord>(projectBallotsKey('OPS')))!;
     expect(ballots.ballots['acc-alice']).toEqual(expect.objectContaining({ displayName: 'Team member', pointsByInitiative: { 'HR-108': 7 }, departmentId: 'HR' }));
     expect(ballots.ballots['acc-bob']!.displayName).toBe('Bob Voter');
@@ -711,7 +711,7 @@ describe('privacy: updated profiles', () => {
         { accountId: 'acc-bob', status: 'closed' },
       ],
     });
-    expect(out).toEqual({ reported: 2, closed: 1, updated: 1 });
+    expect(out).toEqual({ reported: 2, closed: 1, updated: 1, failedBatches: 0 });
     expect(Object.keys((await store.get<ProjectBallotsRecord>(projectBallotsKey('OPS')))!.ballots)).toEqual(['acc-alice']);
   });
 });

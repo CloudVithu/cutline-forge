@@ -133,7 +133,8 @@ describe.each(['board-ui', 'panel-ui'])('built static/%s', (dir) => {
     expect(names).toContain('index.html');
     expect(names).toContain('icon.svg');
     expect(names.filter((n) => n.endsWith('.css'))).toHaveLength(1);
-    expect(names.every((n) => /^(index\.html|icon\.svg|assets\/[\w-]+\.(js|css))$/.test(n))).toBe(true);
+    expect(names).toContain('THIRD_PARTY_NOTICES.txt');
+    expect(names.every((n) => /^(index\.html|icon\.svg|THIRD_PARTY_NOTICES\.txt|assets\/[\w-]+\.(js|css))$/.test(n))).toBe(true);
   });
 
   it('contains no node:crypto or other Node built-ins', () => {

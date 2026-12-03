@@ -41,5 +41,9 @@ export const compareNaiveRanking = async (payload: ActionPayload, context?: Invo
 export const loadPlanningPreset = async (payload: ActionPayload, context?: InvocationContext) =>
   loadPlanningPresetAction(payload, await actionEnv(payload, context));
 
-export const privacyCycle = async () =>
-  runPrivacyCycle({ store: forgeStore, report: (accounts) => privacy.reportPersonalData(accounts) });
+export const privacyCycle = async () => {
+  const counts = await runPrivacyCycle({ store: forgeStore, report: (accounts) => privacy.reportPersonalData(accounts) });
+  // Aggregate numbers only: no account ids, names or project keys in logs.
+  console.info('cutline privacy cycle', counts);
+  return counts;
+};
