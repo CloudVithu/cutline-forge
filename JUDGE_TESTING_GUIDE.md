@@ -94,8 +94,9 @@ You need Cutline installed in Confluence on the same site.
 
 ## 4. Rovo agent
 
-Rovo needs an Atlassian plan with Rovo turned on; it is not available on
-every free site. Click Ask Rovo in Jira's top bar, open the **Cutline budget
+Rovo needs a Standard or higher plan with Rovo turned on. On a new free
+site there is no Ask Rovo button (we saw this on a new free developer
+site); every other section of this guide works without Rovo. Click Ask Rovo in Jira's top bar, open the **Cutline budget
 planner** agent and try the three conversation starters:
 
 - **Load the Q3 six-team planning example and compare against naive voting**

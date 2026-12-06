@@ -268,6 +268,7 @@ passed), RE-CHECK (needs another look).
 | LT-25 | 2026-12-06, re-test | Scan dialog help text | Low | The scan dialog's help text does not mention that costs can come from an "Estimated cost:" line in the description (added in 2.5.0) | DEPLOYED 2.6.0, re-test pending |
 | LT-26 | 2026-12-06, re-test | Jira panel trim text | Low | The epic panel builds its own trim sentence (src/frontend/panel/main.tsx), so it lacks the "N% of its cost" note that 2.5.0 added to the board and the Jira comment | DEPLOYED 2.6.0, re-test pending |
 | LT-27 | 2026-12-06, second-site install | Installation (Atlassian platform) | Low | Installing from the sharing link with Jira and Confluence both ticked: Confluence installed, Jira showed "Installation failed. Try again or contact app owner". Clicking Install again installed Jira. The same pattern was seen once when installing the team's earlier Forge app from its link | GUIDE NOTE ADDED (platform side; no app code runs at install) |
+| LT-28 | 2026-12-06, second-site install | Rovo availability (Atlassian plan) | Low | On the new free developer site (Jira Free, Confluence on a Standard trial, Gmail-based judge account) there is no Ask Rovo anywhere, so the Cutline agent cannot be reached there. The same was seen with the team's earlier app; Rovo was visible only on the main test site. Atlassian's pricing page lists Rovo from the Standard plan up, and community reports say some sites still wait for activation | GUIDE NOTE ADDED (not an app defect) |
 
 ### LT-01 - Empty column became a fake team (FIXED)
 
@@ -662,7 +663,29 @@ Second-site install, as a judge would do it:
 | 2026-12-06 | Install, first click | Confluence: "Installation successful". Jira: "Installation failed. Try again or contact app owner" (LT-27) |
 | 2026-12-06 | Install, second click | Jira: "Installation successful"; "Success, this app was installed!". `forge install list`: production installations on the site for Jira and Confluence, version 2, Up-to-date. `forge logs -e production`: empty |
 
-Next: run the judge guide on the second site (tour, sample epics and scan, Confluence publish, Rovo).
+Judge guide on the second site (production 2.0.0, judge account):
+
+| Check | Action | Expected | Seen | Result |
+|---|---|---|---|---|
+| J1 | Jira > Apps > **Cutline budget planner** | Start screen, nothing saved | "Your apps" lists Cutline budget planner. Start screen "Start with a plan" with **Load Q3 example ($900K)**, **Scan Jira project**, **Import Confluence page** (the 2.5.0 labels, so production carries the fix batch) | PASS |
+| J2 | **Load Q3 example ($900K)** | "10 of 16 epics funded, $888,000 of $900,000 used." | Headline exactly that; badge "Built-in example - made-up numbers"; Plan source "Now showing: Q3 go-to-market and operations plan (Built-in example - made-up numbers)" and "Example: ..." (LT-14 fix); budget $900,000, 10 of 16 funded, $888,000 spent; Legal review 6 / 8 weeks; HR-109 funded at $78,000 | PASS |
+| J3 | New team-managed Kanban space "Cutline Test", key CUT; **Scan Jira project** dialog | Space listed; help text mentions the description line (LT-25) | "CUT - Cutline Test" listed. Help text: "Each cost comes from a Budget, Cost or Estimate ($) field, or an "Estimated cost:" line in the description; otherwise it is estimated and listed as a note. Nothing in Jira changes." | PASS (LT-25 confirmed live) |
+| J4 | Q3 > **Create sample epics in Jira...** > **Create 16 work items** | 16 created; notice without Undo; $888,000 | Confirm dialog "Create 16 sample epics in CUT?". Notice: "Created 16 sample work items (Epic) in CUT. They are labelled cutline-sample. Undo in Cutline does not remove them; delete them in Jira if you no longer need them." with Dismiss only. Badge "Sample epics created in Jira"; "Now showing: Q3 go-to-market and operations plan (CUT) (Sample epics created in Jira)"; 10 of 16 funded, $888,000 spent | PASS |
+| J5 | **Scan Jira project**, CUT, 900000, **Scan project** | "10 of 16 epics funded, $873,000 of $900,000 used." | Notice "Scanned CUT: 10 of 16 epics funded, $873,000 of $900,000 used." with Undo; badge "Live Jira scan"; "Now showing: CUT planning round (Live Jira scan)"; "3 notes about this plan" | PASS |
+| J6 | Expand "3 notes about this plan" | Equal shares; costs and points read from the description | "Every team starts with an equal share of the budget; adjust the shares if your plan says otherwise." / "Cost for 16 work item(s) was read from the "Estimated cost:" line in the description: CUT-1, CUT-2, ..." / "Starting points for all 16 work item(s) come from the "Team points:" line in the description, until teams cast their own ballots." | PASS |
+| J7 | CUT-3 (Brand refresh) > apps button > **Cutline funding check** | Deferred; trim with the LT-26 note | Description lines "Owning team: Marketing", "Estimated cost: $292,000.00", "Team points: Marketing 100"; labels cutline-sample, team:marketing; priority Medium. Panel: "Below the cutline", "CUT-3 costs $292,000.00", "Trim $192,694.00 (to $99,306.00) to make the cut: 66% of its cost, so in practice defer it unless the budget grows.", "Checked: funded at $99,306.00, not funded at $99,307.00.", snapshot e0ca68d753d0eb561fe4476bab1f6fbd6f3653af1a92b9ee736f93c5d6723a0a | PASS (LT-26 confirmed live) |
+| J8 | CUT-1 (EMEA roadshow) panel | (Asked for as a funded epic; the scan defers it) | "Below the cutline", "CUT-1 costs $160,000.00", "Trim $53,903.00 (to $106,097.00) to make the cut." with no large-trim note (34%, under half), same snapshot code | PASS |
+| J9 | Local check: the Q3 example seeded into a fake space with the CUT keys, scanned and solved by the engine (temporary test, removed) | Same figures | 10 funded, $873,000; deferred CUT-1, CUT-2, CUT-3, CUT-4, CUT-6, CUT-9; CUT-1 trim $53,903 to $106,097; CUT-3 trim $192,694 to $99,306; snapshot e0ca68d7...a0a, byte-identical to the panel | PASS |
+| J10 | CUT-5 (CPQ pricing tool) panel | Funded with a split | "Funded (#10 of 10)", "CUT-5 costs $150,000.00", who pays: Sales $107,138.73, Finance $42,861.27; same snapshot code. The split is covered by the J9 snapshot match, which hashes every funded epic's split | PASS |
+| J11 | **Fair-split math, publish and privacy** tab | Ledger sums to $873,000 | Fair share $150,000 per team; spent Marketing $50,693.32, Sales $193,038.85, Finance $195,000.00, Customer Support $100,642.83, HR $173,000.00, Legal $160,625.00 (total $873,000.00); same snapshot code; Share the decision card with Jira space CUT and **Publish decision page to Confluence** | PASS |
+| J12 | **Publish decision page to Confluence** | Dialog, then page id, link and **Open page** | Dialog: space "cutline-judge-test" (the judge's personal space), title "Cutline decision: CUT planning round", optional page id. Notice: "Published "Cutline decision: CUT planning round" in Confluence (page id 196758): https://<site>/wiki/x/lgAD" with **Open page**. Short link lgAD decodes to page 196758 | PASS |
+| J13 | **Open page** | The decision page opens | Confluence page "Cutline decision: CUT planning round", published just now: "10 of 16 initiatives funded, 6 deferred.", "Budget used: $873,000 of $900,000.", the same snapshot code, the planning-aid disclaimer, and the funded table starting with CUT-12 Recruiting, HR $78,000.00 | PASS |
+| J14 | Look for Ask Rovo in Jira and Confluence on the second site | Rovo chat with the Cutline agent | No Ask Rovo button on any page (LT-28). Not run on this site; the agent was checked on the main test site (checks 5.1 to 5.4 and R6) | NOT RUN (environment) |
+
+Second-site result: install, board, sample epics, scan, notes, panels, ledger
+and Confluence publish all PASS on production 2.0.0 as a judge account, with
+every figure and the snapshot code matching the local engine. LT-25 and LT-26
+are now confirmed live. Rovo could not be reached on this site (LT-28).
 
 ## 6. Change log of this report
 
@@ -709,3 +732,10 @@ Next: run the judge guide on the second site (tour, sample epics and scan, Confl
 | 2026-12-06 | Sharing form requirements; public privacy and support pages published |
 | 2026-12-06 | Sharing link created (Jira and Confluence) |
 | 2026-12-06 | Second-site install from the sharing link (judge account); LT-27 added; judge guide install note |
+| 2026-12-06 | Second site: checks J1, J2 (start screen and Q3 example on production) |
+| 2026-12-06 | Second site: checks J3 to J5 (space CUT, sample epics, scan $873,000; LT-25 confirmed) |
+| 2026-12-06 | Second site: check J6 (scan notes) |
+| 2026-12-06 | Second site: checks J7 to J9 (panels on CUT-3 and CUT-1; LT-26 confirmed; local engine match) |
+| 2026-12-06 | Second site: checks J10, J11 (funded panel CUT-5, ledger) |
+| 2026-12-06 | Second site: checks J12, J13 (Confluence publish, link and page) |
+| 2026-12-06 | Second site: check J14 (no Rovo); LT-28 added; second-site result; guide Rovo note |
