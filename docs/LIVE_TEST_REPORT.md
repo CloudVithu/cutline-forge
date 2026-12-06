@@ -616,6 +616,23 @@ Re-test plan on 2.5.0 (as planned before the re-test):
 - Ask Rovo "How can deferred epic HR-108 make the cutline?" and expect the
   $22,000-left reason.
 
+## 7. Production
+
+| Date | Step | Result |
+|---|---|---|
+| 2026-12-06 | `forge deploy -e production` of commit 1dd9fab (the code deployed to development as 2.6.0) | Deployed as production version 2.0.0, "eligible for the Runs on Atlassian program". The CLI noted new scopes compared with the previous production version (an empty placeholder). Not installed on any site yet |
+
+| 2026-12-06 | Developer console > Distribution, read-only, then Edit | Status "Not sharing"; no link. With "Sharing with anyone" selected, Company/Department, Customer support contact and Privacy policy (a URL) become required; Terms of service stays optional; "Does your app store personal data?" is required (answer: Yes, since Cutline stores account ids and display names) |
+| 2026-12-06 | Public privacy and support pages | Public repo https://github.com/CloudVithu/cutline-legal (commit 525fe51: README.md, privacy.md, support.md; issues and wiki off; author and committer are the GitHub no-reply address). Fetched while signed out: all pages HTTP 200; the only email address present is the public app contact address. Privacy URL: https://github.com/CloudVithu/cutline-legal/blob/main/privacy.md |
+
+| 2026-12-06 | Sharing form saved | Status "Sharing with anyone"; Company/Department "Independent developer"; support contact the public app address; privacy policy the URL above; Terms of Service not provided; stores personal data: Yes. Install onto: Jira and Confluence. "Congratulations, you are ready to share"; an installation link (https://developer.atlassian.com/console/install/...) for the production version deployed 2026-12-06 05:30:30 UTC. Not listed on Marketplace |
+
+The full installation link is kept out of this report, because anyone with
+it can install the app. It is in `docs/private/SHARING_LINK.txt`, which
+Git ignores. It asks for Jira and Confluence (`product=confluence&product=jira`).
+
+Next: install the link on a second site, as a judge would.
+
 ## 6. Change log of this report
 
 | Date | Change |
@@ -657,3 +674,6 @@ Re-test plan on 2.5.0 (as planned before the re-test):
 | 2026-12-06 | Re-test R5 (publish with page id, link and Open page; LT-21 confirmed) |
 | 2026-12-06 | Re-test R6 (Rovo reason for HR-108; LT-22 confirmed); re-test closed PASS |
 | 2026-12-06 | LT-25 and LT-26 fixed; version 2.6.0 deployed to development |
+| 2026-12-06 | Production deploy (version 2.0.0); section 7 added |
+| 2026-12-06 | Sharing form requirements; public privacy and support pages published |
+| 2026-12-06 | Sharing link created (Jira and Confluence) |
