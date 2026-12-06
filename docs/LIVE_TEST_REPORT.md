@@ -267,6 +267,7 @@ passed), RE-CHECK (needs another look).
 | LT-24 | 2026-12-06, Step 5 | Judge testing guide (MCP) | Medium | The guide sends MCP users to Atlassian's general MCP server (https://mcp.atlassian.com/v1/mcp). Forge app tools are served per app at https://mcp.atlassian.com/forge/<appId> and are off until an admin turns each tool on | FIXED (guide) |
 | LT-25 | 2026-12-06, re-test | Scan dialog help text | Low | The scan dialog's help text does not mention that costs can come from an "Estimated cost:" line in the description (added in 2.5.0) | DEPLOYED 2.6.0, re-test pending |
 | LT-26 | 2026-12-06, re-test | Jira panel trim text | Low | The epic panel builds its own trim sentence (src/frontend/panel/main.tsx), so it lacks the "N% of its cost" note that 2.5.0 added to the board and the Jira comment | DEPLOYED 2.6.0, re-test pending |
+| LT-27 | 2026-12-06, second-site install | Installation (Atlassian platform) | Low | Installing from the sharing link with Jira and Confluence both ticked: Confluence installed, Jira showed "Installation failed. Try again or contact app owner". Clicking Install again installed Jira. The same pattern was seen once when installing the team's earlier Forge app from its link | GUIDE NOTE ADDED (platform side; no app code runs at install) |
 
 ### LT-01 - Empty column became a fake team (FIXED)
 
@@ -546,6 +547,27 @@ site it was one "Enable tools" switch per installation, and the tools were
 listed only after it was on for both the Jira and the Confluence
 installation and the client was restarted), and the Claude Code command.
 
+### LT-27 - First Jira install from the link failed (platform side)
+
+Seen on the second site (a new developer site, signed in as a separate
+judge account that does not own the app). With both products ticked,
+Confluence showed "Installation successful" and Jira "Installation failed.
+Try again or contact app owner". A second click on Install installed Jira
+with no other change.
+
+Checked:
+- Cutline has no install trigger (the manifest has no `trigger` module), so
+  none of Cutline's code runs during installation. The failure happened
+  inside Atlassian's installation service.
+- `forge logs -e production --since 30m`, taken right after: empty.
+- `forge install list` afterwards: both production installations (Jira and
+  Confluence) present on the site, version 2, "Up-to-date".
+
+Not known: the exact cause. Atlassian showed no error detail. One possible
+factor is that Confluence had been added to the site only minutes before.
+This cannot be fixed from the app. Fix: the judge guide now says to click
+Install again if one product fails.
+
 ## 5. Fix batch after the live test (2026-12-06)
 
 Each fix was written test-first. The new test was run and seen to fail for
@@ -631,7 +653,16 @@ The full installation link is kept out of this report, because anyone with
 it can install the app. It is in `docs/private/SHARING_LINK.txt`, which
 Git ignores. It asks for Jira and Confluence (`product=confluence&product=jira`).
 
-Next: install the link on a second site, as a judge would.
+Second-site install, as a judge would do it:
+
+| Date | Step | Result |
+|---|---|---|
+| 2026-12-06 | Second site created for the install test: a new free developer site, signed up with a separate judge account (not the app owner), used in a private browser window | The site had Jira only. Confluence was added with "Try now" (14-day Standard trial; no card asked) |
+| 2026-12-06 | Sharing link opened as the judge account | Install page shows "Cutline", "By Vithushan Visuvalingam (Independent developer)", "For Confluence, Jira", the vendor privacy policy link, a support contact and the permissions list. "Get app" offers only the judge's own site, with Confluence and Jira both ticked |
+| 2026-12-06 | Install, first click | Confluence: "Installation successful". Jira: "Installation failed. Try again or contact app owner" (LT-27) |
+| 2026-12-06 | Install, second click | Jira: "Installation successful"; "Success, this app was installed!". `forge install list`: production installations on the site for Jira and Confluence, version 2, Up-to-date. `forge logs -e production`: empty |
+
+Next: run the judge guide on the second site (tour, sample epics and scan, Confluence publish, Rovo).
 
 ## 6. Change log of this report
 
@@ -677,3 +708,4 @@ Next: install the link on a second site, as a judge would.
 | 2026-12-06 | Production deploy (version 2.0.0); section 7 added |
 | 2026-12-06 | Sharing form requirements; public privacy and support pages published |
 | 2026-12-06 | Sharing link created (Jira and Confluence) |
+| 2026-12-06 | Second-site install from the sharing link (judge account); LT-27 added; judge guide install note |

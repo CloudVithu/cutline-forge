@@ -4,6 +4,12 @@ Words in bold type are the exact labels you will see on screen. Open Cutline
 from Jira's Apps menu: it is called **Cutline budget planner**. The
 built-in examples use made-up numbers.
 
+To install, open the installation link from the submission while signed in
+as an admin of your Atlassian site. Choose the site, keep both Confluence
+and Jira ticked, and click "Install". If one of them shows "Installation
+failed. Try again or contact app owner", click "Install" again. In our test
+on a new site, Jira failed the first time and installed on the second click.
+
 ## 1. The 60-second tour (no setup)
 
 1. Click **Load Q3 example ($900K)**. Six teams bring $1.8M of epics to a
