@@ -1,3 +1,4 @@
+import { router } from '@forge/bridge';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CutlineAllocationResult } from '../../types/cutline';
 import type { BootstrapState, EvalBundle, PlanReply } from '../shared/types';
@@ -6,10 +7,10 @@ import { CutlineTab } from './CutlineTab';
 import { Confirm, Dialog } from './Dialog';
 import { MathTab } from './MathTab';
 import { TeamsTab } from './TeamsTab';
-import { fmt, headline, originLabel } from './derive';
+import { fmt, headline, nowShowing, originLabel, SCAN_HELP } from './derive';
 
 type PlanState = EvalBundle & { origin: string; warnings: string[]; projectKey: string | null };
-type Notice = { kind: 'good' | 'warn' | 'bad'; text: string; undo?: boolean; items?: string[] } | null;
+type Notice = { kind: 'good' | 'warn' | 'bad'; text: string; undo?: boolean; items?: string[]; link?: string } | null;
 type Tab = 'cutline' | 'teams' | 'math';
 
 const FLAGSHIP = 'q3-gtm-ops';
@@ -66,7 +67,8 @@ export function App() {
         projectKey: projectKey !== undefined ? projectKey : (prev?.projectKey ?? null),
       }));
       if (reply.canUndo !== undefined) setCanUndo(reply.canUndo);
-      if (success) setNotice({ kind: 'good', text: success, undo: reply.canUndo });
+      // A reply that changed Jira or Confluence offers no Undo next to its message: Undo only restores Cutline's copy.
+      if (success) setNotice({ kind: 'good', text: success, undo: reply.canUndo && !reply.writesOutsideCutline });
       return true;
     },
     [],
@@ -108,13 +110,13 @@ export function App() {
   const undo = () =>
     withBusy('Undoing', async () => {
       const r = await api.undo();
-      applyPlan(r, null, 'Undone: your working copy is back to the previous version.');
+      applyPlan(r, r.origin ?? null, 'Undone: your working copy is back to the previous version.', r.origin ? (r.projectKey ?? null) : undefined);
     });
 
-  const run = async (label: string, fn: () => Promise<{ ok: boolean; message?: string; code?: string }>, success: (r: never) => string) => {
+  const run = async (label: string, fn: () => Promise<{ ok: boolean; message?: string; code?: string; url?: string | null }>, success: (r: never) => string) => {
     const r = await withBusy(label, fn);
     if (!r) return;
-    if (r.ok) setNotice({ kind: 'good', text: success(r as never) });
+    if (r.ok) setNotice({ kind: 'good', text: success(r as never), link: r.url ?? undefined });
     else setNotice({ kind: 'bad', text: r.message ?? 'That did not work.' });
     await refreshBoot();
   };
@@ -154,6 +156,9 @@ export function App() {
           <div className="spread">
             <span>{notice.text}</span>
             <span className="row">
+              {notice.link ? (
+                <button onClick={() => void router.open(notice.link!)}>Open page</button>
+              ) : null}
               {notice.undo && canUndo ? (
                 <button onClick={undo} disabled={!!busy}>
                   Undo
@@ -192,10 +197,10 @@ export function App() {
               Load Q3 example ($900K)
             </button>
             <button onClick={() => setDialog('scan')} disabled={!!busy}>
-              Scan a Jira project
+              Scan Jira project
             </button>
             <button onClick={() => setDialog('import')} disabled={!!busy}>
-              Import a Confluence page
+              Import Confluence page
             </button>
           </div>
           {!boot.signedIn ? <p className="faint">Cutline could not tell who is signed in, so it cannot save a working copy.</p> : null}
@@ -215,6 +220,7 @@ export function App() {
               onLoadProject={loadProject}
               onUndo={undo}
               warnings={plan.warnings}
+              current={nowShowing(plan.round.title, plan.origin)}
             />
             {result ? <BudgetBar plan={plan} result={result} busy={!!busy} onUpdate={update} /> : null}
           </div>
@@ -343,6 +349,7 @@ function SourceBar(props: {
   projectKey: string | null;
   projectHasRound: boolean;
   warnings: string[];
+  current: string | null;
   onPreset: (id: string) => void;
   onScan: () => void;
   onImport: () => void;
@@ -353,6 +360,7 @@ function SourceBar(props: {
   return (
     <div className="panel">
       <div className="eyebrow">Plan source</div>
+      {props.current ? <p>{props.current}</p> : null}
       <div className="row">
         <select value={presetId} onChange={(e) => setPresetId(e.target.value)} aria-label="Built-in example">
           {props.presets.map((p) => (
@@ -365,7 +373,7 @@ function SourceBar(props: {
           Load example
         </button>
       </div>
-      <p className="faint">{props.presets.find((p) => p.id === presetId)?.summary}</p>
+      <p className="faint">Example: {props.presets.find((p) => p.id === presetId)?.summary}</p>
       <div className="row">
         <button onClick={props.onScan} disabled={props.busy}>
           Scan Jira project
@@ -531,7 +539,7 @@ function ScanDialog(props: {
   return (
     <Dialog title="Scan a Jira project" onClose={props.onClose}>
       <label className="field">
-        <span>Project</span>
+        <span>Jira space (project)</span>
         <select value={projectKey} onChange={(e) => setProjectKey(e.target.value)}>
           <option value="">{projects === null ? 'Loading projects...' : 'Choose a project'}</option>
           {(projects ?? []).map((p) => (
@@ -550,7 +558,7 @@ function ScanDialog(props: {
         <span>Extra JQL filter (optional)</span>
         <input type="text" value={jql} onChange={(e) => setJql(e.target.value)} placeholder='e.g. labels = "q3-planning"' />
       </label>
-      <p className="faint">Reads open epics (or top-level work items) as you. Costs come from a Budget, Cost or Story Points field when there is one; otherwise they are estimated and listed as notes. Nothing in Jira changes.</p>
+      <p className="faint">{SCAN_HELP}</p>
       <div className="row">
         <button onClick={props.onClose}>Cancel</button>
         <button disabled={props.busy || !projectKey} onClick={() => props.onLoadProject(projectKey)}>

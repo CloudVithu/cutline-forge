@@ -204,7 +204,21 @@ describe('no asApp and no outside network calls', () => {
     const idx = read('src/index.ts');
     const logs = [...idx.matchAll(/console\.(log|info|warn|error)\(([^)]*)\)/g)].map((m) => m[2]!.trim());
     expect(logs).toEqual(["'cutline privacy cycle', counts"]);
-    for (const f of srcFiles.filter((x) => !x.endsWith('index.ts'))) expect(readFileSync(f, 'utf8'), f).not.toMatch(/console\.(log|info|warn|error)\(/);
+  });
+
+  it('failed calls log only the call name, the error code and the error class (LT-23)', () => {
+    const ws = read('src/services/workspace.ts');
+    const logs = [...ws.matchAll(/console\.(log|info|warn|error)\(([^;]*?)\);/g)].map((m) => m[2]!.replace(/\s+/g, ' ').trim());
+    expect(logs).toEqual([
+      "'cutline call failed', { call: name, code, errorClass: e instanceof Error ? e.constructor.name : typeof e }",
+      "'cutline call failed', { call: name, code: 'DEADLINE_EXCEEDED', errorClass: 'timeout' }",
+    ]);
+  });
+
+  it('nothing else in the backend logs', () => {
+    for (const f of srcFiles.filter((x) => !x.endsWith('index.ts') && !x.endsWith('services/workspace.ts'))) {
+      expect(readFileSync(f, 'utf8'), f).not.toMatch(/console\.(log|info|warn|error)\(/);
+    }
   });
 });
 

@@ -174,6 +174,24 @@ describe('explain-epic-funding', () => {
     expect(r.details!.status).toBe('TRIM_AVAILABLE');
   });
 
+  it('says how much of the owning team share was left, so agents can give the real reason (LT-22)', async () => {
+    const r = await explainEpicFunding({ issueKey: 'HR-108' }, env());
+    expect(r.summary).toContain('HR has a fair share of $100,000.00 and has already spent $78,000.00 on other funded epics (HR-109), leaving $22,000.00.');
+    expect(r.details!.owningTeam).toEqual({
+      team: 'HR',
+      fairShare: '$100,000.00',
+      spentOnOtherFundedEpics: '$78,000.00',
+      left: '$22,000.00',
+      otherFundedEpics: ['HR-109'],
+    });
+  });
+
+  it('does not add the owning-team line for a funded epic', async () => {
+    const r = await explainEpicFunding({ issueKey: 'CS-401' }, env());
+    expect(r.summary).not.toContain('has a fair share of');
+    expect(r.details!.owningTeam).toBeNull();
+  });
+
   it('is case-insensitive about the issue key', async () => {
     const r = await explainEpicFunding({ issueKey: 'hr-108' }, env());
     expect(r.ok).toBe(true);

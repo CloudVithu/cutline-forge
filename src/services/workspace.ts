@@ -151,21 +151,30 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
 
   /** Wraps a handler with the time budget and turns known errors into answers. */
   const guarded =
-    (fn: (p: Payload, ctx: InvocationContext, deadlineAt: number) => Promise<HandlerResult>): Handler =>
+    (name: string, fn: (p: Payload, ctx: InvocationContext, deadlineAt: number) => Promise<HandlerResult>): Handler =>
     async (payload, context) => {
       const budget = deps.budgetMs ?? RESOLVER_BUDGET_MS;
       const deadlineAt = now() + Math.min(ENGINE_BUDGET_MS, budget);
+      // One log line per failed call, for `forge logs`: the call, the code and the error class only.
+      // Never the error text, account ids or plan content, which can hold personal or business data.
+      const logged = (code: string, e?: unknown): HandlerResult => {
+        console.error('cutline call failed', { call: name, code, errorClass: e instanceof Error ? e.constructor.name : typeof e });
+        return fail(code, code === 'INTERNAL_ERROR' ? `Cutline could not finish: ${e instanceof Error ? e.message : String(e)}` : 'The calculation ran out of time and was stopped. Nothing was changed.');
+      };
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<HandlerResult>((resolve) => {
-        timer = setTimeout(() => resolve(fail('DEADLINE_EXCEEDED', `This took longer than ${budget / 1000} seconds and was stopped.`)), budget);
+        timer = setTimeout(() => {
+          console.error('cutline call failed', { call: name, code: 'DEADLINE_EXCEEDED', errorClass: 'timeout' });
+          resolve(fail('DEADLINE_EXCEEDED', `This took longer than ${budget / 1000} seconds and was stopped.`));
+        }, budget);
       });
       try {
         return await Promise.race([fn(payload ?? {}, context ?? {}, deadlineAt), timeout]);
       } catch (e) {
         if (isNeedsAuthenticationError(e)) throw e;
-        if (e instanceof DeadlineExceededError) return fail('DEADLINE_EXCEEDED', 'The calculation ran out of time and was stopped. Nothing was changed.');
+        if (e instanceof DeadlineExceededError) return logged('DEADLINE_EXCEEDED', e);
         if (e instanceof InputError) return fail('INVALID_INPUT', e.message);
-        return fail('INTERNAL_ERROR', `Cutline could not finish: ${e instanceof Error ? e.message : String(e)}`);
+        return logged('INTERNAL_ERROR', e);
       } finally {
         if (timer !== undefined) clearTimeout(timer);
       }
@@ -272,23 +281,23 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
 
   const handlers: Record<string, Handler> = {
     // ---- Phase 1 functions, kept for the current UI ----
-    getBoard: guarded(async (_p, ctx, deadlineAt) => ({ ok: true, ...(await boardState(await caller(ctx), deadlineAt)) })),
+    getBoard: guarded('getBoard', async (_p, ctx, deadlineAt) => ({ ok: true, ...(await boardState(await caller(ctx), deadlineAt)) })),
 
-    loadPreset: guarded(async (p, ctx, deadlineAt) => {
+    loadPreset: guarded('loadPreset', async (p, ctx, deadlineAt) => {
       const accountId = await caller(ctx);
       const response = await loadPlanningPreset({ presetId: p.presetId }, envFor(accountId));
       return { ok: response.ok, response, board: await boardState(accountId, deadlineAt) };
     }),
 
-    simulate: guarded(async (p, ctx) => {
+    simulate: guarded('simulate', async (p, ctx) => {
       const r = await simulateBudgetShock({ budgetChangePercent: p.budgetChangePercent }, envFor(await caller(ctx)));
       return { ...r };
     }),
 
-    explainIssue: guarded(async (p, ctx, deadlineAt) => epicPanel(p, ctx, deadlineAt)),
+    explainIssue: guarded('explainIssue', async (p, ctx, deadlineAt) => epicPanel(p, ctx, deadlineAt)),
 
     // ---- Phase 2 functions ----
-    getBootstrapState: guarded(async (_p, ctx, deadlineAt) => {
+    getBootstrapState: guarded('getBootstrapState', async (_p, ctx, deadlineAt) => {
       const accountId = await caller(ctx);
       const projectKey = contextProjectKey(ctx);
       const validProject = projectKey !== null && PROJECT_KEY_PATTERN.test(projectKey);
@@ -331,14 +340,14 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       };
     }),
 
-    listJiraProjects: guarded(async () => {
+    listJiraProjects: guarded('listJiraProjects', async () => {
       const r = await listAccessibleProjects(api);
       return r.ok ? { ok: true, projects: r.projects, truncated: r.truncated } : fail(r.code, r.message);
     }),
 
-    listConfluenceSpaces: guarded(async () => ({ ok: true, ...(await listConfluenceSpaces(api)) })),
+    listConfluenceSpaces: guarded('listConfluenceSpaces', async () => ({ ok: true, ...(await listConfluenceSpaces(api)) })),
 
-    loadPresetRound: guarded(async (p, ctx, deadlineAt) => {
+    loadPresetRound: guarded('loadPresetRound', async (p, ctx, deadlineAt) => {
       const accountId = await requireCaller(ctx);
       const presetId = str(p, 'presetId') ?? '';
       const round = clonePresetRound(presetId);
@@ -347,7 +356,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       return { ok: true, round, canUndo: await canUndo(accountId), ...evaluate(round, deadlineAt, now) };
     }),
 
-    scanLiveJiraProject: guarded(async (p, ctx, deadlineAt) => {
+    scanLiveJiraProject: guarded('scanLiveJiraProject', async (p, ctx, deadlineAt) => {
       const accountId = await requireCaller(ctx);
       const projectKey = projectKeyFrom(p, ctx);
       const total = dollarsToCents(p.totalBudgetDollars, 'The total budget');
@@ -368,7 +377,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       return { ok: true, round: scan.round, warnings: scan.scanWarnings, issueSource: scan.issueSource, canUndo: await canUndo(accountId), ...evaluate(scan.round, deadlineAt, now) };
     }),
 
-    importConfluenceQbrPage: guarded(async (p, ctx, deadlineAt) => {
+    importConfluenceQbrPage: guarded('importConfluenceQbrPage', async (p, ctx, deadlineAt) => {
       const accountId = await requireCaller(ctx);
       const ref = str(p, 'pageIdOrUrl');
       if (!ref) return fail('INVALID_INPUT', 'Paste a Confluence page link or page id.');
@@ -378,7 +387,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       return { ok: true, round: imp.round, warnings: imp.importWarnings, pageTitle: imp.pageTitle, canUndo: await canUndo(accountId), ...evaluate(imp.round, deadlineAt, now) };
     }),
 
-    updateRoundParameters: guarded(async (p, ctx, deadlineAt) => {
+    updateRoundParameters: guarded('updateRoundParameters', async (p, ctx, deadlineAt) => {
       const accountId = await requireCaller(ctx);
       const saved = await readWorkingRound(envFor(accountId));
       if (!saved) return fail('NO_WORKING_COPY', 'Load an example, scan a project or import a page first.');
@@ -431,7 +440,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       return { ok: true, round, canUndo: await canUndo(accountId), ...evaluate(round, deadlineAt, now) };
     }),
 
-    simulateScopeTrimOnCopy: guarded(async (p, ctx, deadlineAt) => {
+    simulateScopeTrimOnCopy: guarded('simulateScopeTrimOnCopy', async (p, ctx, deadlineAt) => {
       const accountId = await requireCaller(ctx);
       const saved = await readWorkingRound(envFor(accountId));
       if (!saved) return fail('NO_WORKING_COPY', 'Load an example, scan a project or import a page first.');
@@ -455,17 +464,25 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       };
     }),
 
-    undoWorkingCopy: guarded(async (_p, ctx, deadlineAt) => {
+    undoWorkingCopy: guarded('undoWorkingCopy', async (_p, ctx, deadlineAt) => {
       const accountId = await requireCaller(ctx);
       const prev = await store.get<WorkingRoundRecord>(undoKey(accountId));
       if (!prev) return fail('NOTHING_TO_UNDO', 'There is nothing to undo.');
       await registerAccount(store, accountId, now);
       await store.set(workingKey(accountId), prev);
       await store.delete(undoKey(accountId));
-      return { ok: true, round: prev.round, canUndo: await canUndo(accountId), ...evaluate(prev.round, deadlineAt, now) };
+      return {
+        ok: true,
+        round: prev.round,
+        origin: prev.origin,
+        warnings: prev.warnings ?? [],
+        projectKey: prev.projectKey ?? null,
+        canUndo: await canUndo(accountId),
+        ...evaluate(prev.round, deadlineAt, now),
+      };
     }),
 
-    submitDepartmentBallot: guarded(async (p, ctx, deadlineAt) => {
+    submitDepartmentBallot: guarded('submitDepartmentBallot', async (p, ctx, deadlineAt) => {
       const accountId = await requireCaller(ctx);
       const projectKey = projectKeyFrom(p, ctx);
       const rec = await store.get<ProjectRoundRecord>(projectRoundKey(projectKey));
@@ -491,7 +508,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       return { ok: true, notes: eff!.notes, round: eff!.round, canUndo: await canUndo(accountId), ...evaluate(eff!.round, deadlineAt, now) };
     }),
 
-    saveProjectCutline: guarded(async (p, ctx) => {
+    saveProjectCutline: guarded('saveProjectCutline', async (p, ctx) => {
       const confirm = requireConfirm(p);
       if (confirm) return confirm;
       const accountId = await requireCaller(ctx);
@@ -516,7 +533,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       return { ok: true, message: `Saved as the shared cutline for ${projectKey}. Teams can now vote on it.`, notes, snapshotCode: rec.snapshotCode };
     }),
 
-    clearProjectCutline: guarded(async (p, ctx) => {
+    clearProjectCutline: guarded('clearProjectCutline', async (p, ctx) => {
       const confirm = requireConfirm(p);
       if (confirm) return confirm;
       await requireCaller(ctx);
@@ -527,7 +544,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       return { ok: true, message: `Cleared the shared cutline and all ballots for ${projectKey}. Nothing was changed in Jira.` };
     }),
 
-    seedSampleJiraEpics: guarded(async (p, ctx, deadlineAt) => {
+    seedSampleJiraEpics: guarded('seedSampleJiraEpics', async (p, ctx, deadlineAt) => {
       const confirm = requireConfirm(p);
       if (confirm) return confirm;
       const accountId = await requireCaller(ctx);
@@ -539,7 +556,8 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       await saveWorking(accountId, seeded.round, 'seeded', { presetId, projectKey, warnings: seeded.warnings });
       return {
         ok: true,
-        message: `Created ${Object.keys(seeded.createdKeys).length} sample work items (${seeded.issueTypeName}) in ${projectKey}. They are labelled cutline-sample.`,
+        message: `Created ${Object.keys(seeded.createdKeys).length} sample work items (${seeded.issueTypeName}) in ${projectKey}. They are labelled cutline-sample. Undo in Cutline does not remove them; delete them in Jira if you no longer need them.`,
+        writesOutsideCutline: true,
         createdKeys: seeded.createdKeys,
         warnings: seeded.warnings,
         round: seeded.round,
@@ -548,7 +566,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       };
     }),
 
-    syncCutlineToJira: guarded(async (p, ctx, deadlineAt) => {
+    syncCutlineToJira: guarded('syncCutlineToJira', async (p, ctx, deadlineAt) => {
       const confirm = requireConfirm(p);
       if (confirm) return confirm;
       const accountId = await requireCaller(ctx);
@@ -578,7 +596,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       };
     }),
 
-    publishToConfluence: guarded(async (p, ctx, deadlineAt) => {
+    publishToConfluence: guarded('publishToConfluence', async (p, ctx, deadlineAt) => {
       const confirm = requireConfirm(p);
       if (confirm) return confirm;
       const accountId = await requireCaller(ctx);
@@ -616,10 +634,18 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
         api,
       );
       if (!pub.ok) return fail(pub.code, pub.message);
-      return { ...pub, message: pub.created ? 'Published a new Confluence page.' : `Updated the Confluence page (version ${pub.version}).` };
+      const title = (str(p, 'title') ?? `Cutline decision: ${round.title}`).trim();
+      const where = pub.url ? `: ${pub.url}` : '.';
+      return {
+        ...pub,
+        writesOutsideCutline: true,
+        message: pub.created
+          ? `Published "${title}" in Confluence (page id ${pub.pageId})${where}`
+          : `Updated "${title}" in Confluence (page id ${pub.pageId}, version ${pub.version})${where}`,
+      };
     }),
 
-    loadProjectCutline: guarded(async (p, ctx, deadlineAt) => {
+    loadProjectCutline: guarded('loadProjectCutline', async (p, ctx, deadlineAt) => {
       const accountId = await requireCaller(ctx);
       const projectKey = projectKeyFrom(p, ctx);
       const eff = await effectiveProjectRound(projectKey);
@@ -638,7 +664,7 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       };
     }),
 
-    computeDeferredCounterfactuals: guarded(async (p, ctx, deadlineAt) => {
+    computeDeferredCounterfactuals: guarded('computeDeferredCounterfactuals', async (p, ctx, deadlineAt) => {
       const accountId = await requireCaller(ctx);
       const saved = await readWorkingRound(envFor(accountId));
       if (!saved) return fail('NO_WORKING_COPY', 'Load an example, scan a project or import a page first.');
@@ -650,9 +676,9 @@ export function createWorkspace(deps: WorkspaceDeps): Record<string, Handler> {
       return { ok: true, counterfactuals: cf.counterfactuals, complete: cf.complete };
     }),
 
-    getEpicFundingPanel: guarded(async (p, ctx, deadlineAt) => epicPanel(p, ctx, deadlineAt)),
+    getEpicFundingPanel: guarded('getEpicFundingPanel', async (p, ctx, deadlineAt) => epicPanel(p, ctx, deadlineAt)),
 
-    deleteMyWorkingData: guarded(async (_p, ctx) => {
+    deleteMyWorkingData: guarded('deleteMyWorkingData', async (_p, ctx) => {
       const accountId = await requireCaller(ctx);
       const counts = await purgeAccount(store, accountId);
       return {

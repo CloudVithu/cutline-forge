@@ -15,6 +15,7 @@ import {
 import { computeEpicCounterfactuals } from '../src/engine/counterfactuals';
 import { auditRound } from '../src/engine/fairnessAudit';
 import { solveCutline } from '../src/engine/mesDag';
+import { clonePresetRound, PRESETS } from '../src/presets';
 import { q3GtmOps } from '../src/presets/q3GtmOps';
 import type { CutlineAllocationResult, PlanningRound } from '../src/types/cutline';
 import { FakeBackend } from './helpers/fakeApi';
@@ -344,6 +345,35 @@ describe('roundFromAdf', () => {
     expect(r.importWarnings.join(' ')).toContain('3 points from its own team');
   });
 
+  it('ignores an empty text column instead of turning it into a team', () => {
+    const doc = adfDocument(
+      table(['Key', 'Title', 'Team', 'Cost', 'Comments'], [['A-1', 'One', 'Ops', '$10', ''], ['A-2', 'Two', 'Legal', '$20', ' ']]),
+    ) as AdfNode;
+    const r = ok(doc);
+    expect(r.round.departments.map((d) => d.name)).toEqual(['Ops', 'Legal']);
+    expect(r.importWarnings.join(' ')).toContain('Column "Comments" is empty, so it was ignored.');
+  });
+
+  it('refuses a published Cutline decision page for every preset, with a clear reason', () => {
+    for (const p of PRESETS) {
+      const round = clonePresetRound(p.id)!;
+      const result = solved(round);
+      const doc = buildDecisionDocument({ spaceId: '1', title: 't', round, result, audit: auditRound(round, result) }) as AdfNode;
+      const r = roundFromAdf(doc, '1', 't');
+      expect(r.ok, p.id).toBe(false);
+      expect(!r.ok && r.code, p.id).toBe('DECISION_PAGE');
+      expect(!r.ok && r.message, p.id).toContain('not a planning table');
+    }
+  });
+
+  it('still imports a planning table that only shares some decision-page column names', () => {
+    const doc = adfDocument(
+      table(['Key', 'Initiative', 'Cost', 'Team'], [['A-1', 'One', '$10', 'Ops']]),
+      table(['Team', 'Fair share'], [['Ops', '$10']]),
+    ) as AdfNode;
+    expect(ok(doc).round.initiatives).toHaveLength(1);
+  });
+
   it('reports a page without an initiatives table', () => {
     const r = roundFromAdf(adfDocument(paragraph('Nothing here')) as AdfNode, '1', 'x');
     expect(!r.ok && r.code).toBe('NO_TABLE');
@@ -416,6 +446,20 @@ describe('publishCutlineDecisionToConfluence', () => {
     expect(body.status).toBe('current');
     expect(body.body.representation).toBe('atlas_doc_format');
     expect(JSON.parse(body.body.value).type).toBe('doc');
+  });
+
+  it('returns a full link to the new page, preferring the short link (LT-21)', async () => {
+    const b = new FakeBackend().confluence('POST', /^\/wiki\/api\/v2\/pages$/, {
+      status: 200,
+      body: { id: '5210134', version: { number: 1 }, _links: { base: 'https://acme.atlassian.net/wiki', webui: '/spaces/SD/pages/5210134/Q3', tinyui: '/x/FoBP' } },
+    });
+    const r = await publishCutlineDecisionToConfluence(input, b.api);
+    expect(r.ok && r.url).toBe('https://acme.atlassian.net/wiki/x/FoBP');
+  });
+
+  it('gives no link when Confluence does not say where the page is', async () => {
+    const r = await publishCutlineDecisionToConfluence(input, publishBackend().api);
+    expect(r.ok && r.url).toBeNull();
   });
 
   it('updates an existing page at the next version', async () => {

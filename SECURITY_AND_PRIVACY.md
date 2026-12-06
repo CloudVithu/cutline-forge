@@ -86,10 +86,17 @@ How it is kept honest:
 - **Logs hold counts only.** The job logs and returns numbers (reported,
   closed, updated, failed batches), never ids, names or project keys.
 
+Apart from that job, Cutline writes one log line only when a call from the
+screen fails unexpectedly or runs out of time: the name of the call, the
+error code and the kind of error (for example `TypeError`). It never logs
+the error text, account ids, names, or any epic, issue or page content.
+
 ## Limits we are open about
 
 - Built-in examples use made-up numbers.
 - The fairness check is a check we run and report, not a guarantee; trim
   targets are verified boundaries, not promises about every lower price.
-- The Jira scan estimates missing costs from story points ($10,000 per point)
-  or priority and says so in the notes.
+- The Jira scan reads a cost from a Budget, Cost or Estimate ($) field, or
+  from an "Estimated cost:" line in the description; otherwise it estimates
+  the cost from story points ($10,000 per point) or priority and says so in
+  the notes.

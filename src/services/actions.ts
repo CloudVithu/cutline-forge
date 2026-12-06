@@ -318,6 +318,27 @@ export function explainInRound(round: PlanningRound, label: string, key: string,
   } else {
     summary = `${epic.issueKey} ${epic.title} is below the cutline, and trimming its cost alone will not fix it. ${cf!.limitingReason}`;
   }
+  // For a deferred epic, say how much of the owning team's share other funded epics already used.
+  let owningTeam: { team: string; fairShare: string; spentOnOtherFundedEpics: string; left: string; otherFundedEpics: string[] } | null = null;
+  if (!funded) {
+    const team = round.departments.find((d) => d.id === epic.primaryDepartmentId);
+    if (team) {
+      const others = res.funded.filter((f) => (f.copayCentsByDept[team.id] ?? 0) > 0);
+      const spent = others.reduce((a, f) => a + (f.copayCentsByDept[team.id] ?? 0), 0);
+      const left = Math.max(0, team.budgetShareCents - spent);
+      owningTeam = {
+        team: team.name,
+        fairShare: formatCentsExact(team.budgetShareCents),
+        spentOnOtherFundedEpics: formatCentsExact(spent),
+        left: formatCentsExact(left),
+        otherFundedEpics: others.map((f) => f.issueKey),
+      };
+      summary +=
+        others.length > 0
+          ? ` ${team.name} has a fair share of ${owningTeam.fairShare} and has already spent ${owningTeam.spentOnOtherFundedEpics} on other funded epics (${owningTeam.otherFundedEpics.join(', ')}), leaving ${owningTeam.left}.`
+          : ` ${team.name} has a fair share of ${owningTeam.fairShare} and has not spent any of it on other funded epics.`;
+    }
+  }
   summary += `\n${NOTHING_CHANGED}`;
   return {
     ok: true,
@@ -350,6 +371,7 @@ export function explainInRound(round: PlanningRound, label: string, key: string,
       maxFundableCostCents: cf!.maxFundableCostCents,
       requiredTrimCents: cf!.requiredTrimCents,
       teamIndexById: Object.fromEntries(round.departments.map((d, i) => [d.id, i])),
+      owningTeam,
       note: 'The trim target is a checked boundary (funded at that cost, not funded one dollar more). Equal-shares results are not guaranteed to be monotone in cost.',
     },
   };

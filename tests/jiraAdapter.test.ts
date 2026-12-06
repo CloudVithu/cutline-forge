@@ -15,7 +15,7 @@ import {
   seedSampleInitiativesToJira,
   syncApprovedCutlineToJira,
 } from '../src/adapters/jiraAdapter';
-import { nodeText } from '../src/adapters/adf';
+import { adfDocument, bulletList, nodeText, paragraph } from '../src/adapters/adf';
 import { computeEpicCounterfactuals } from '../src/engine/counterfactuals';
 import { solveCutline } from '../src/engine/mesDag';
 import { buildRoundModel } from '../src/engine/roundModel';
@@ -327,6 +327,112 @@ describe('scanJiraProjectInitiatives', () => {
   });
 });
 
+describe('sample epics scanned back from Jira (live test LT-12, LT-13, LT-15)', () => {
+  /** Seeds the Q3 example into a fake space and returns the work items as a later scan would read them. */
+  async function seededIssues(priority = 'Critical'): Promise<{ issues: FakeIssue[]; createdKeys: Record<string, string> }> {
+    const b = new FakeBackend().withUser('acc-1', 'Pat');
+    b.jira('GET', /^\/rest\/api\/3\/issue\/createmeta\/CUT\/issuetypes$/, { status: 200, body: { issueTypes: [{ id: '3', name: 'Epic' }] } });
+    let n = 1;
+    const created: { key: string; fields: { summary: string; labels: string[]; description: unknown } }[] = [];
+    b.jira('POST', /^\/rest\/api\/3\/issue$/, (req) => {
+      const key = `CUT-${n++}`;
+      created.push({ key, fields: (req.body as { fields: { summary: string; labels: string[]; description: unknown } }).fields });
+      return { status: 201, body: { id: key, key } };
+    });
+    const links: { blocker: string; dependent: string }[] = [];
+    b.jira('POST', /^\/rest\/api\/3\/issueLink$/, (req) => {
+      const body = req.body as { inwardIssue: { key: string }; outwardIssue: { key: string } };
+      links.push({ blocker: body.inwardIssue.key, dependent: body.outwardIssue.key });
+      return { status: 201 };
+    });
+    b.jira('GET', /^\/rest\/api\/3\/issue\/CUT-\d+$/, (req) => {
+      const key = req.path.split('/').pop()!;
+      return { status: 200, body: { key, fields: { issuelinks: links.filter((l) => l.dependent === key).map((l) => ({ inwardIssue: { key: l.blocker } })) } } };
+    });
+    const r = await seedSampleInitiativesToJira('CUT', 'q3-gtm-ops', b.api);
+    if (!r.ok) throw new Error(r.message);
+    const issues = created.map((c) => ({
+      key: c.key,
+      summary: c.fields.summary,
+      priority,
+      labels: c.fields.labels,
+      blockedBy: links.filter((l) => l.dependent === c.key).map((l) => l.blocker),
+      fields: { description: c.fields.description },
+    }));
+    return { issues, createdKeys: r.createdKeys };
+  }
+
+  const scanCut = (issues: FakeIssue[]) =>
+    scanJiraProjectInitiatives({ projectKey: 'CUT', totalBudgetCents: 90_000_000 }, scanBackend(issues).api).then((r) => {
+      if (!r.ok) throw new Error(`${r.code}: ${r.message}`);
+      return r;
+    });
+
+  it('asks Jira for the description so it can read cost lines', async () => {
+    const b = scanBackend([{ key: 'OPS-1' }]);
+    await scanOk(b);
+    expect((b.calls.find((c) => c.path === '/rest/api/3/search/jql')!.body as { fields: string[] }).fields).toContain('description');
+  });
+
+  it('gets back the example costs, team names and team points from a freshly seeded space', async () => {
+    const { issues, createdKeys } = await seededIssues();
+    const r = await scanCut(issues);
+    const deptName = (id: string) => r.round.departments.find((d) => d.id === id)!.name;
+    expect(r.round.departments.map((d) => d.name).sort()).toEqual(q3GtmOps.departments.map((d) => d.name).sort());
+    for (const x of q3GtmOps.initiatives) {
+      const scanned = r.round.initiatives.find((i) => i.id === createdKeys[x.id])!;
+      expect(scanned.costCents, x.id).toBe(x.costCents);
+      const presetName = (id: string) => q3GtmOps.departments.find((d) => d.id === id)!.name;
+      expect(deptName(scanned.primaryDepartmentId), x.id).toBe(presetName(x.primaryDepartmentId));
+      const want = Object.fromEntries(Object.entries(x.rawDepartmentPoints).filter(([, v]) => v > 0).map(([d, v]) => [presetName(d), v]));
+      const got = Object.fromEntries(Object.entries(scanned.rawDepartmentPoints).map(([d, v]) => [deptName(d), v]));
+      expect(got, x.id).toEqual(want);
+    }
+    expect(r.scanWarnings.join(' ')).toContain('Cost for 16 work item(s) was read from the "Estimated cost:" line in the description');
+    expect(r.scanWarnings).toContain('Starting points for all 16 work item(s) come from the "Team points:" line in the description, until teams cast their own ballots.');
+    const solvedScan = solved(r.round);
+    expect(solvedScan.fundedIds.length).toBeGreaterThan(0);
+    expect(solvedScan.fundedIds.length).toBeLessThan(16);
+  });
+
+  it('reads the cost and owning team of sample epics created before the Team points line existed', async () => {
+    const description = adfDocument(
+      paragraph('Sample epic created by Cutline from the "Q3 six-team planning ($900K)" example. The numbers are made up for demos.'),
+      bulletList(['Owning team: Marketing', 'Estimated cost: $160,000.00']),
+    );
+    const r = await scanCut([
+      { key: 'CUT-1', priority: 'Critical', labels: ['cutline-sample', 'team:mkt'], fields: { description } },
+      { key: 'CUT-2', priority: 'Critical', labels: ['cutline-sample', 'team:cs'], fields: { description: adfDocument(bulletList(['Owning team: Customer Support', 'Estimated cost: $80,000.00'])) } },
+    ]);
+    expect(r.round.departments.map((d) => d.name)).toEqual(['Customer Support', 'Marketing']);
+    const mkt = r.round.departments.find((d) => d.name === 'Marketing')!.id;
+    const one = r.round.initiatives.find((x) => x.id === 'CUT-1')!;
+    expect(one.costCents).toBe(16_000_000);
+    expect(one.primaryDepartmentId).toBe(mkt);
+    expect(one.rawDepartmentPoints).toEqual({ [mkt]: 5 });
+  });
+
+  it.each([
+    ['Critical', 12_000_000, 5],
+    ['Blocker', 12_000_000, 5],
+    ['Major', 9_000_000, 4],
+    ['Minor', 3_500_000, 2],
+    ['Trivial', 2_000_000, 1],
+  ])('treats priority %s like the standard scale', async (priority, cents, points) => {
+    const r = await scanOk(scanBackend([{ key: 'OPS-1', priority, components: ['Finance'] }]));
+    expect(r.round.initiatives[0]!.costCents).toBe(cents);
+    expect(Object.values(r.round.initiatives[0]!.rawDepartmentPoints)).toEqual([points]);
+  });
+
+  it('names an unrecognised priority instead of claiming the cost came from it', async () => {
+    const r = await scanOk(scanBackend([{ key: 'OPS-1', priority: 'P2' }]));
+    expect(r.round.initiatives[0]!.costCents).toBe(5_000_000);
+    const notes = r.scanWarnings.join(' ');
+    expect(notes).toContain('a default placeholder cost of $50,000 (priority "P2" is not one Cutline knows)');
+    expect(notes).not.toContain('estimated from priority');
+  });
+});
+
 describe('helpers', () => {
   it('makes unique, valid team ids', () => {
     const taken = new Set<string>();
@@ -399,7 +505,7 @@ describe('seedSampleInitiativesToJira', () => {
       fields: { summary: string; labels: string[]; description: unknown };
     };
     expect(first.fields.summary).toBe('EMEA roadshow (MKT-201)');
-    expect(first.fields.labels).toEqual(['cutline-sample', 'team:mkt']);
+    expect(first.fields.labels).toEqual(['cutline-sample', 'team:marketing']);
     expect(JSON.stringify(first.fields.description)).toContain('made up for demos');
   });
 
@@ -545,6 +651,23 @@ describe('syncApprovedCutlineToJira', () => {
     const [cf] = computeEpicCounterfactuals(round, result, { onlyIds: ['HR-108'] });
     const t = nodeText(buildSyncComment(round, result, round.initiatives.find((i) => i.id === 'HR-108')!, cf) as never);
     expect(t).toContain('trimmed by $46,251.00, to $48,749.00 or less');
+  });
+
+  it('says plainly when a trim would remove most of the epic (LT-20)', () => {
+    const round = liveRound();
+    const result = solved(round);
+    const x = round.initiatives.find((i) => i.id === 'HR-109')!;
+    const big = { initiativeId: 'HR-109', issueKey: 'HR-109', status: 'TRIM_AVAILABLE' as const, currentCostCents: 7_800_000, maxFundableCostCents: 759_900, requiredTrimCents: 7_040_100, limitingFactor: 'BUDGET_SHARE' as never, limitingReason: '', solverCalls: 1 };
+    const t = nodeText(buildSyncComment(round, { ...result, fundedIds: result.fundedIds.filter((k) => k !== 'HR-109'), funded: result.funded.filter((f) => f.initiativeId !== 'HR-109') }, x, big) as never);
+    expect(t).toContain('That is 90% of its cost; in practice this means deferring it unless the budget grows.');
+  });
+
+  it('adds no such note to a trim of less than half (HR-108: 49%)', async () => {
+    const round = liveRound();
+    const result = solved(round);
+    const [cf] = computeEpicCounterfactuals(round, result, { onlyIds: ['HR-108'] });
+    const t = nodeText(buildSyncComment(round, result, round.initiatives.find((i) => i.id === 'HR-108')!, cf) as never);
+    expect(t).not.toContain('of its cost');
   });
 
   it('a $0 funded epic gets a valid comment with no empty list', () => {

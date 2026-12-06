@@ -6,6 +6,7 @@ import { call } from '../shared/call';
 import '../shared/styles.css';
 import { CoPayBar, type Share } from '../shared/teams';
 import { replyText, type ActionReply } from '../shared/types';
+import { trimSentence } from '../shared/trim';
 
 void view.theme.enable().catch(() => undefined);
 
@@ -91,9 +92,7 @@ function Panel() {
           {d.status === 'TRIM_AVAILABLE' && d.requiredTrimCents != null && d.maxFundableCostCents != null ? (
             <>
               <p>
-                <strong>
-                  Trim {formatCentsExact(d.requiredTrimCents)} (to {formatCentsExact(d.maxFundableCostCents)}) to make the cut.
-                </strong>
+                <strong>{trimSentence(d.requiredTrimCents, d.maxFundableCostCents)}.</strong>
               </p>
               <p className="faint">
                 Checked: funded at {formatCentsExact(d.maxFundableCostCents)}, not funded at {formatCentsExact(d.maxFundableCostCents + 100)}. This is a what-if; nothing in Jira changes.

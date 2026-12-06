@@ -100,7 +100,7 @@ export function MathTab({ round, result, audit, counterfactuals, projectKey, boo
   const shared = result.funded.filter((f) => audit?.shapleyByInitiative[f.initiativeId]);
   const projectChoice = (
     <label className="field">
-      <span>Jira project</span>
+      <span>Jira space (project)</span>
       <div className="row">
         <input type="text" value={targetProject} onChange={(e) => setTargetProject(e.target.value.toUpperCase())} placeholder="e.g. OPS" aria-label="Jira project key" />
         <select aria-label="Pick a project" onFocus={loadProjects} value="" onChange={(e) => e.target.value && setTargetProject(e.target.value)}>

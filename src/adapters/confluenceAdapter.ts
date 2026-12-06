@@ -9,7 +9,7 @@
  */
 import { route } from '@forge/api';
 import { buildRoundModel } from '../engine/roundModel';
-import { formatCents, formatCentsExact } from '../engine/money';
+import { formatCents, formatCentsExact, parseMoneyToCents } from '../engine/money';
 import {
   ID_PATTERN,
   LIMITS,
@@ -140,15 +140,7 @@ export async function siteHostname(api: ProductApi): Promise<string | null> {
 // QBR import
 // ---------------------------------------------------------------------------
 
-/** "$1,234.50" -> 123450; "120K" -> 12000000; "1.2M" -> 120000000; blank -> null. */
-export function parseMoneyToCents(raw: string): number | null {
-  const s = raw.replace(/[\s,]/g, '').replace(/^\$|^USD/i, '').replace(/(USD|\$)$/i, '');
-  const m = /^(-?\d+(?:\.\d+)?)([kKmMbB]?)$/.exec(s);
-  if (!m) return null;
-  const mult = { '': 1, k: 1e3, m: 1e6, b: 1e9 }[m[2]!.toLowerCase() as '' | 'k' | 'm' | 'b'];
-  const cents = Math.round(Number(m[1]) * mult * 100);
-  return Number.isSafeInteger(cents) ? cents : null;
-}
+export { parseMoneyToCents } from '../engine/money';
 
 const norm = (h: string) => h.trim().toLowerCase().replace(/\s+/g, ' ');
 const KEY_HEADERS = ['key', 'id', 'key/id', 'issue', 'issue key', 'epic', 'epic key', 'work item'];
@@ -157,6 +149,9 @@ const COST_HEADERS = ['cost', 'cost ($)', 'cost (usd)', 'budget', 'estimate', 'e
 const TEAM_HEADERS = ['team', 'department', 'owner', 'owning team', 'primary team'];
 const BLOCKED_HEADERS = ['blocked by', 'blockers', 'depends on', 'dependencies'];
 const SHARE_HEADERS = ['budget', 'budget share', 'share', 'allocation', 'budget ($)'];
+/** Header rows of the decision page this adapter publishes; such a page is a result, not an import source. */
+const DECISION_FUNDED_HEADERS = ['Key', 'Initiative', 'Cost', 'Who pays', 'Note'];
+const DECISION_LEDGER_HEADERS = ['Team', 'Fair share', 'Spent', 'Initiatives co-funded'];
 
 function col(headers: string[], names: string[]): number {
   return headers.findIndex((h) => names.includes(norm(h)));
@@ -173,6 +168,16 @@ export interface ImportOutcome {
 export function roundFromAdf(adf: AdfNode, pageId: string, pageTitle: string): AdapterResult<ImportOutcome> {
   const warnings: string[] = [];
   const tables = extractTables(adf).filter((t) => t.length >= 2);
+  const headerIs = (t: string[][], names: string[]) => t[0]!.length === names.length && t[0]!.every((h, i) => norm(h) === names[i]);
+  if (
+    tables.some((t) => headerIs(t, DECISION_FUNDED_HEADERS.map(norm))) &&
+    tables.some((t) => headerIs(t, DECISION_LEDGER_HEADERS.map(norm)))
+  ) {
+    return fail(
+      'DECISION_PAGE',
+      'This is a Cutline decision page (the result of a plan), not a planning table. Import the planning page it was made from, or load the saved project cutline.',
+    );
+  }
   const initTable = tables.find((t) => col(t[0]!, KEY_HEADERS) >= 0 && col(t[0]!, COST_HEADERS) >= 0 && col(t[0]!, TITLE_HEADERS) >= 0);
   if (!initTable) {
     return fail('NO_TABLE', 'No initiatives table was found. Add a table with Key, Title and Cost columns (and optionally Team, Blocked By and one column of points per team).');
@@ -237,7 +242,11 @@ export function roundFromAdf(adf: AdfNode, pageId: string, pageTitle: string): A
       warnings.push(`Column "${h}" does not match a team in the budgets table, so it was ignored.`);
       return;
     }
-    const numeric = rows.every((r) => (r[i] ?? '') === '' || /^\d+(\.\d+)?$/.test((r[i] ?? '').trim()));
+    if (rows.every((r) => (r[i] ?? '').trim() === '')) {
+      warnings.push(`Column "${h}" is empty, so it was ignored.`);
+      return;
+    }
+    const numeric = rows.every((r) => (r[i] ?? '').trim() === '' || /^\d+(\.\d+)?$/.test((r[i] ?? '').trim()));
     if (numeric) {
       addDept(h, 0);
       const id = deptByName.get(h.trim().toLowerCase());
@@ -437,9 +446,9 @@ export function buildDecisionDocument(input: PublishInput): { type: 'doc'; versi
   return adfDocument(
     summary,
     heading(2, 'Funded initiatives and cost split'),
-    table(['Key', 'Initiative', 'Cost', 'Who pays', 'Note'], fundedRows),
+    table(DECISION_FUNDED_HEADERS, fundedRows),
     heading(2, 'Team budget ledger'),
-    table(['Team', 'Fair share', 'Spent', 'Initiatives co-funded'], ledgerRows),
+    table(DECISION_LEDGER_HEADERS, ledgerRows),
     heading(2, 'Deferred initiatives and scope-trim targets'),
     deferredRows.length > 0
       ? table(['Key', 'Initiative', 'Cost', 'Team', 'What it would take'], deferredRows)
@@ -455,7 +464,7 @@ export function buildDecisionDocument(input: PublishInput): { type: 'doc'; versi
 export async function publishCutlineDecisionToConfluence(
   input: PublishInput,
   api: ProductApi,
-): Promise<AdapterResult<{ pageId: string; version: number; created: boolean; webui: string | null }>> {
+): Promise<AdapterResult<{ pageId: string; version: number; created: boolean; webui: string | null; url: string | null }>> {
   if (!PAGE_ID_PATTERN.test(input.spaceId)) return fail('INVALID_INPUT', 'Choose a Confluence space.');
   if (input.parentPageId !== undefined && !PAGE_ID_PATTERN.test(input.parentPageId)) return fail('INVALID_INPUT', 'The parent page id is not valid.');
   if (input.existingPageId !== undefined && !PAGE_ID_PATTERN.test(input.existingPageId)) return fail('INVALID_INPUT', 'The page id to update is not valid.');
@@ -463,7 +472,13 @@ export async function publishCutlineDecisionToConfluence(
   if (title.length === 0 || title.length > 255) return fail('INVALID_INPUT', 'The page title must be 1 to 255 characters.');
   if (!input.result.snapshotCode) return fail('NO_SNAPSHOT', 'This plan has no snapshot code, so it was not published.');
   const body = { representation: 'atlas_doc_format', value: JSON.stringify(buildDecisionDocument(input)) };
-  type PageResponse = { id?: string | number; version?: { number?: number }; _links?: { webui?: string } };
+  type PageResponse = { id?: string | number; version?: { number?: number }; _links?: { webui?: string; tinyui?: string; base?: string } };
+  /** Full link from Confluence's own reply: base + short link (or the page path); null if it gave none. */
+  const pageUrl = (links: PageResponse['_links']): string | null => {
+    const base = links?.base ?? '';
+    const path = links?.tinyui ?? links?.webui ?? '';
+    return /^https:\/\/[^\s/]+\/wiki$/.test(base) && /^\/\S*$/.test(path) ? `${base}${path}` : null;
+  };
   if (input.existingPageId) {
     const cur = await api.confluence<PageResponse>(route`/wiki/api/v2/pages/${input.existingPageId}`);
     if (!cur.ok) {
@@ -475,11 +490,11 @@ export async function publishCutlineDecisionToConfluence(
       body: { id: input.existingPageId, status: 'current', title, body, version: { number: next, message: `Cutline decision ${input.result.snapshotCode.slice(0, 12)}` } },
     });
     if (!res.ok) return fail('CONFLUENCE_ERROR', `Confluence did not accept the update (${res.error}).`);
-    return { ok: true, pageId: input.existingPageId, version: res.data?.version?.number ?? next, created: false, webui: res.data?._links?.webui ?? null };
+    return { ok: true, pageId: input.existingPageId, version: res.data?.version?.number ?? next, created: false, webui: res.data?._links?.webui ?? null, url: pageUrl(res.data?._links) };
   }
   const create: Record<string, unknown> = { spaceId: input.spaceId, status: 'current', title, body };
   if (input.parentPageId) create.parentId = input.parentPageId;
   const res = await api.confluence<PageResponse>(route`/wiki/api/v2/pages`, { method: 'POST', body: create });
   if (!res.ok) return fail('CONFLUENCE_ERROR', `Confluence did not create the page (${res.error}).`);
-  return { ok: true, pageId: String(res.data?.id ?? ''), version: res.data?.version?.number ?? 1, created: true, webui: res.data?._links?.webui ?? null };
+  return { ok: true, pageId: String(res.data?.id ?? ''), version: res.data?.version?.number ?? 1, created: true, webui: res.data?._links?.webui ?? null, url: pageUrl(res.data?._links) };
 }

@@ -1,5 +1,5 @@
 /** Pure helpers that turn a plan into what the board shows. Browser-safe. */
-import { formatCentsExact } from '../../engine/money';
+import { trimSentence } from '../shared/trim';
 import type { CutlineAllocationResult, EpicCounterfactual, FundedInitiativeAllocation, InitiativeSpec, PlanningRound } from '../../types/cutline';
 
 export function teamIndex(round: PlanningRound): Map<string, number> {
@@ -54,13 +54,19 @@ export function capacityUse(round: PlanningRound, fundedIds: readonly string[]) 
 }
 
 /** Plain-English coaching for a deferred epic. */
+/** Help text in the Scan dialog: where each cost comes from. */
+export const SCAN_HELP =
+  'Reads open epics (or top-level work items) as you. Each cost comes from a Budget, Cost or Estimate ($) field, or an "Estimated cost:" line in the description; otherwise it is estimated and listed as a note. Nothing in Jira changes.';
+
+/** Point totals with thousands separators: 4300 -> "4,300". */
+export function fmtPoints(n: number): string {
+  return Math.round(n).toLocaleString('en-US');
+}
+
 export function coaching(cf: EpicCounterfactual | undefined): { text: string; tryCents: number | null } {
   if (!cf) return { text: 'Trim target not calculated yet.', tryCents: null };
   if (cf.status === 'TRIM_AVAILABLE' && cf.requiredTrimCents !== null && cf.maxFundableCostCents !== null) {
-    return {
-      text: `Trim ${formatCentsExact(cf.requiredTrimCents)} (to ${formatCentsExact(cf.maxFundableCostCents)}) to make the cut`,
-      tryCents: cf.maxFundableCostCents,
-    };
+    return { text: trimSentence(cf.requiredTrimCents, cf.maxFundableCostCents), tryCents: cf.maxFundableCostCents };
   }
   return { text: cf.limitingReason, tryCents: null };
 }
@@ -80,6 +86,11 @@ export function naivePayer(round: PlanningRound, x: InitiativeSpec): string {
   const ben = Object.entries(x.estimatedDepartmentBenefitCents ?? {}).filter(([, v]) => v > 0);
   if (ben.length >= 2) return `Even split across ${ben.map(([d]) => teamName(round, d)).join(', ')}`;
   return `${teamName(round, x.primaryDepartmentId)} pays 100%`;
+}
+
+/** The line naming the plan on screen, so the example picker is not mistaken for it. */
+export function nowShowing(title: string, origin: string | undefined): string {
+  return `Now showing: ${title} (${originLabel(origin)})`;
 }
 
 export function originLabel(origin: string | undefined): string {

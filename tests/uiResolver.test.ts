@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { NeedsAuthenticationError } from '@forge/api';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveCallerAccountId } from '../src/services/caller';
 import {
   ACCOUNT_PREFIX,
@@ -34,6 +34,39 @@ async function saveProjectRound(store: MemoryStore, projectKey: string, round: P
   const rec: ProjectRoundRecord = { projectKey, round, savedBy: { accountId: 'acc-alice', displayName: 'Alice Admin' }, savedAt: '2026-12-01T00:00:00.000Z', snapshotCode: null };
   await store.set(projectRoundKey(projectKey), rec);
 }
+
+describe('failure logging (LT-23)', () => {
+  it('logs one line with the call, code and error class, and none of the error text', async () => {
+    const store = new MemoryStore();
+    store.get = async () => {
+      throw new TypeError('secret epic title Q3 plan');
+    };
+    const backend = new FakeBackend().withUser('acc-alice', 'Alice Admin').withIssueSecurity([]);
+    const h = createWorkspace({ store, api: backend.api });
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const r = await h.loadPresetRound!({ presetId: 'q3-gtm-ops' }, A);
+      expect(r.code).toBe('INTERNAL_ERROR');
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0]).toEqual(['cutline call failed', { call: 'loadPresetRound', code: 'INTERNAL_ERROR', errorClass: 'TypeError' }]);
+      expect(JSON.stringify(spy.mock.calls)).not.toContain('secret');
+      expect(JSON.stringify(spy.mock.calls)).not.toContain('acc-alice');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not log ordinary refusals', async () => {
+    const { h } = setup();
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect((await h.loadPresetRound!({ presetId: 'nope' }, A)).code).toBe('INVALID_INPUT');
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
 
 describe('resolver wiring', () => {
   it('defines every resolver function the UI may call', () => {
@@ -417,6 +450,24 @@ describe('seed, sync and publish through the resolver', () => {
     expect(saved.round.initiatives.every((x) => /^OPS-\d+$/.test(x.id))).toBe(true);
   });
 
+  it('says the sample epics stay in Jira and flags the reply so the notice offers no Undo (LT-11)', async () => {
+    const { h } = writeSetup();
+    const r = await h.seedSampleJiraEpics!({ projectKey: 'OPS', presetId: 'q3-gtm-ops', confirm: true }, A);
+    expect(r.writesOutsideCutline).toBe(true);
+    expect(r.message).toContain('Undo in Cutline does not remove them; delete them in Jira if you no longer need them.');
+  });
+
+  it('undo returns the restored copy\'s origin, notes and project so the board can refresh them (LT-16)', async () => {
+    const { h } = writeSetup();
+    await h.loadPresetRound!({ presetId: 'q3-gtm-ops' }, A);
+    await h.seedSampleJiraEpics!({ projectKey: 'OPS', presetId: 'q3-gtm-ops', confirm: true }, A);
+    const undo = await h.undoWorkingCopy!({}, A);
+    expect(undo.ok).toBe(true);
+    expect(undo.origin).toBe('preset');
+    expect(undo.projectKey).toBeNull();
+    expect(Array.isArray(undo.warnings)).toBe(true);
+  });
+
   it('refuses to sync a built-in example to Jira', async () => {
     const { h, backend } = writeSetup();
     await h.loadPresetRound!({ presetId: 'q3-gtm-ops' }, A);
@@ -443,6 +494,19 @@ describe('seed, sync and publish through the resolver', () => {
     expect(r.ok).toBe(true);
     const post = backend.calls.find((c) => c.product === 'confluence' && c.method === 'POST')!.body as { title: string };
     expect(post.title).toBe('Cutline decision: Q3 go-to-market and operations plan');
+  });
+
+  it('names the published page, its id and link, and offers no Undo for it (LT-21)', async () => {
+    const { h, backend } = writeSetup();
+    backend.confluence('POST', /^\/wiki\/api\/v2\/pages$/, {
+      status: 200,
+      body: { id: '5210134', version: { number: 1 }, _links: { base: 'https://acme.atlassian.net/wiki', tinyui: '/x/FoBP' } },
+    });
+    await h.loadPresetRound!({ presetId: 'q3-gtm-ops' }, A);
+    const r = await h.publishToConfluence!({ spaceId: '131073', title: 'Q3 decision', confirm: true }, A);
+    expect(r.message).toBe('Published "Q3 decision" in Confluence (page id 5210134): https://acme.atlassian.net/wiki/x/FoBP');
+    expect(r.url).toBe('https://acme.atlassian.net/wiki/x/FoBP');
+    expect(r.writesOutsideCutline).toBe(true);
   });
 
   it('needs a saved project cutline to sync or publish a project', async () => {

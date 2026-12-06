@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { benefitCheck, capacityUse, coaching, fmt, goalCoverage, headline, naivePayer, originLabel } from '../src/frontend/board/derive';
+import { benefitCheck, capacityUse, coaching, fmt, fmtPoints, goalCoverage, headline, naivePayer, nowShowing, originLabel, SCAN_HELP } from '../src/frontend/board/derive';
+import { trimSentence } from '../src/frontend/shared/trim';
 import { teamClass } from '../src/frontend/shared/teams';
 import { replyText } from '../src/frontend/shared/types';
 import { computeEpicCounterfactuals } from '../src/engine/counterfactuals';
@@ -210,6 +211,37 @@ describe('display helpers', () => {
   it('coaches HR-108 with the exact trim sentence', () => {
     const [cf] = computeEpicCounterfactuals(q3GtmOps, res, { onlyIds: ['HR-108'] });
     expect(coaching(cf)).toEqual({ text: 'Trim $46,251.00 (to $48,749.00) to make the cut', tryCents: 4_874_900 });
+  });
+
+  it('flags a trim that removes most of the epic (LT-20)', () => {
+    const c = coaching({ initiativeId: 'X', issueKey: 'X', status: 'TRIM_AVAILABLE', currentCostCents: 7_800_000, maxFundableCostCents: 759_900, requiredTrimCents: 7_040_100, limitingFactor: 'BUDGET_SHARE' as never, limitingReason: '', solverCalls: 1 });
+    expect(c.text).toBe('Trim $70,401.00 (to $7,599.00) to make the cut: 90% of its cost, so in practice defer it unless the budget grows');
+  });
+
+  it.each([
+    ['CUT planning round', 'jira-scan', 'Now showing: CUT planning round (Live Jira scan)'],
+    ['Cutline QBR test', 'confluence-import', 'Now showing: Cutline QBR test (Confluence import)'],
+    ['Q3 go-to-market and operations plan', 'preset', 'Now showing: Q3 go-to-market and operations plan (Built-in example - made-up numbers)'],
+  ])('names the plan on screen, not the example in the picker (LT-14): %s', (title, origin, line) => {
+    expect(nowShowing(title, origin)).toBe(line);
+  });
+
+  it('the board and the Jira panel share one trim sentence, with the large-trim note (LT-26)', () => {
+    expect(trimSentence(7_040_100, 759_900)).toBe('Trim $70,401.00 (to $7,599.00) to make the cut: 90% of its cost, so in practice defer it unless the budget grows');
+    expect(trimSentence(4_625_100, 4_874_900)).toBe('Trim $46,251.00 (to $48,749.00) to make the cut');
+    const panel = readFileSync('src/frontend/panel/main.tsx', 'utf8');
+    expect(panel).toContain('trimSentence(');
+    expect(panel).not.toMatch(/Trim \{formatCentsExact/);
+  });
+
+  it('the scan dialog says costs can come from the description (LT-25)', () => {
+    expect(SCAN_HELP).toContain('an "Estimated cost:" line in the description');
+    expect(readFileSync('src/frontend/board/App.tsx', 'utf8')).toContain('{SCAN_HELP}');
+  });
+
+  it('writes point totals with thousands separators (LT-05)', () => {
+    expect(fmtPoints(4300)).toBe('4,300');
+    expect(fmtPoints(13)).toBe('13');
   });
 
   it('gives the plain reason when trimming cannot help', () => {

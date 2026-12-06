@@ -8,7 +8,7 @@
  */
 import { route } from '@forge/api';
 import { computeEpicCounterfactuals } from '../engine/counterfactuals';
-import { formatCentsExact } from '../engine/money';
+import { formatCentsExact, parseMoneyToCents } from '../engine/money';
 import { Rational, controlledHamiltonRound } from '../engine/rational';
 import { SNAPSHOT_PATTERN } from '../engine/snapshot';
 import { clonePresetRound, getPreset } from '../presets';
@@ -24,7 +24,7 @@ import {
   type PlanningRound,
 } from '../types/cutline';
 import type { BallotRecord } from '../types/workspace';
-import { adfDocument, bulletList, paragraph, text, type AdfNode } from './adf';
+import { adfDocument, adfLines, bulletList, paragraph, text, type AdfNode } from './adf';
 import type { ProductApi } from './productApi';
 
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9_]{1,9}$/;
@@ -119,9 +119,67 @@ export const STANDARD_DEPARTMENTS: readonly { id: string; name: string }[] = [
 const DOLLAR_FIELD_NAMES = ['budget', 'cost', 'estimate ($)'];
 const STORY_POINT_FIELD_NAMES = ['story points', 'story point estimate'];
 export const DOLLARS_PER_STORY_POINT = 10_000;
-export const PRIORITY_COST_DOLLARS: Record<string, number> = { highest: 120_000, high: 90_000, medium: 60_000, low: 35_000, lowest: 20_000 };
+export const PRIORITY_COST_DOLLARS: Record<string, number> = {
+  highest: 120_000,
+  critical: 120_000,
+  blocker: 120_000,
+  high: 90_000,
+  major: 90_000,
+  medium: 60_000,
+  low: 35_000,
+  minor: 35_000,
+  lowest: 20_000,
+  trivial: 20_000,
+};
 export const DEFAULT_COST_DOLLARS = 50_000;
-export const PRIORITY_POINTS: Record<string, number> = { highest: 5, high: 4, medium: 3, low: 2, lowest: 1 };
+export const PRIORITY_POINTS: Record<string, number> = { highest: 5, critical: 5, blocker: 5, high: 4, major: 4, medium: 3, low: 2, minor: 2, lowest: 1, trivial: 1 };
+
+/** Lines Cutline reads from a work item's description (the sample epics write them; teams can too). */
+const DESCRIPTION_COST_LINE = /^(estimated cost|cost|budget)\s*:\s*(.+)$/i;
+const DESCRIPTION_TEAM_LINE = /^owning team\s*:\s*(.+)$/i;
+const DESCRIPTION_POINTS_LINE = /^team points\s*:\s*(.+)$/i;
+
+interface DescriptionFacts {
+  costCents: number | null;
+  costLabel: string | null;
+  owningTeam: string | null;
+  teamPoints: { name: string; points: number }[];
+  /** True when a "Team points:" line was present, including "Team points: none". */
+  teamPointsGiven: boolean;
+}
+
+/** Reads "Estimated cost:", "Owning team:" and "Team points:" lines from an ADF description. */
+export function readDescriptionFacts(description: unknown): DescriptionFacts {
+  const facts: DescriptionFacts = { costCents: null, costLabel: null, owningTeam: null, teamPoints: [], teamPointsGiven: false };
+  if (!description || typeof description !== 'object') return facts;
+  for (const line of adfLines(description as AdfNode)) {
+    const cost = DESCRIPTION_COST_LINE.exec(line);
+    if (cost && facts.costCents === null) {
+      const cents = parseMoneyToCents(cost[2]!);
+      if (cents !== null && cents >= 0 && cents <= MAX_CENTS) {
+        facts.costCents = cents;
+        facts.costLabel = `${cost[1]![0]!.toUpperCase()}${cost[1]!.slice(1).toLowerCase()}:`;
+      }
+      continue;
+    }
+    const team = DESCRIPTION_TEAM_LINE.exec(line);
+    if (team && facts.owningTeam === null) {
+      const name = team[1]!.trim().slice(0, 64);
+      if (name) facts.owningTeam = name;
+      continue;
+    }
+    const pts = DESCRIPTION_POINTS_LINE.exec(line);
+    if (pts && !facts.teamPointsGiven) {
+      facts.teamPointsGiven = true;
+      if (/^\s*none\s*$/i.test(pts[1]!)) continue;
+      for (const part of pts[1]!.split(',')) {
+        const m = /^\s*(.+?)\s+(\d{1,10})\s*$/.exec(part);
+        if (m) facts.teamPoints.push({ name: m[1]!.trim().slice(0, 64), points: Math.min(Number(m[2]), 1_000_000_000) });
+      }
+    }
+  }
+  return facts;
+}
 export const DEFAULT_PRIORITY_POINTS = 3;
 
 interface JiraField {
@@ -243,7 +301,7 @@ export async function scanJiraProjectInitiatives(options: ScanOptions, api: Prod
   };
   const dollarField = findField(DOLLAR_FIELD_NAMES);
   const pointsField = findField(STORY_POINT_FIELD_NAMES);
-  const fieldList = ['summary', 'status', 'priority', 'labels', 'components', 'issuelinks', 'issuetype'];
+  const fieldList = ['summary', 'status', 'priority', 'labels', 'components', 'issuelinks', 'issuetype', 'description'];
   if (dollarField) fieldList.push(dollarField.id);
   if (pointsField) fieldList.push(pointsField.id);
 
@@ -267,7 +325,17 @@ export async function scanJiraProjectInitiatives(options: ScanOptions, api: Prod
   }
   issues = issues.filter((i) => ISSUE_KEY_PATTERN.test(i.key)).slice(0, MAX_SCAN);
 
-  // 3. Departments: given, or from components and team:* labels, or the six standard teams.
+  // 3. Departments: given, or from components, the description's "Owning team:" and "Team points:"
+  // lines (else team:* labels), or the six standard teams.
+  const factsByIssue = new Map(issues.map((i) => [i.key, readDescriptionFacts(i.fields.description)] as const));
+  const teamNamesOf = (i: (typeof issues)[number]): string[] => {
+    const f = factsByIssue.get(i.key)!;
+    return [
+      ...(i.fields.components ?? []).map((c) => c.name?.trim() ?? ''),
+      ...(f.owningTeam ? [f.owningTeam] : (i.fields.labels ?? []).map((l) => teamLabel(l) ?? '')),
+      ...f.teamPoints.map((t) => t.name),
+    ].filter((n) => n !== '');
+  };
   let departments: DepartmentSpec[];
   const taken = new Set<string>();
   if (options.departments && options.departments.length > 0) {
@@ -275,19 +343,11 @@ export async function scanJiraProjectInitiatives(options: ScanOptions, api: Prod
   } else {
     const counts = new Map<string, number>();
     for (const i of issues) {
-      const names = [
-        ...(i.fields.components ?? []).map((c) => c.name?.trim() ?? ''),
-        ...(i.fields.labels ?? []).map((l) => teamLabel(l) ?? ''),
-      ].filter((n) => n !== '');
-      for (const n of new Set(names.map((x) => x.toLowerCase()))) counts.set(n, (counts.get(n) ?? 0) + 1);
+      for (const n of new Set(teamNamesOf(i).map((x) => x.toLowerCase()))) counts.set(n, (counts.get(n) ?? 0) + 1);
     }
     const display = new Map<string, string>();
     for (const i of issues) {
-      for (const c of i.fields.components ?? []) if (c.name && !display.has(c.name.trim().toLowerCase())) display.set(c.name.trim().toLowerCase(), c.name.trim());
-      for (const l of i.fields.labels ?? []) {
-        const t = teamLabel(l);
-        if (t && !display.has(t.toLowerCase())) display.set(t.toLowerCase(), t);
-      }
+      for (const n of teamNamesOf(i)) if (!display.has(n.toLowerCase())) display.set(n.toLowerCase(), n);
     }
     const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
     if (ranked.length > LIMITS.maxDepartments) {
@@ -295,7 +355,7 @@ export async function scanJiraProjectInitiatives(options: ScanOptions, api: Prod
     }
     const names = ranked.slice(0, LIMITS.maxDepartments).map(([n]) => display.get(n) ?? n);
     if (names.length === 0) {
-      warnings.push('No components or team:* labels were found, so the six standard business teams were used. Rename or edit them before voting.');
+      warnings.push('No components, team:* labels or "Owning team:" lines were found, so the six standard business teams were used. Rename or edit them before voting.');
       for (const d of STANDARD_DEPARTMENTS) taken.add(d.id);
       departments = STANDARD_DEPARTMENTS.map((d) => ({ id: d.id, name: d.name, budgetShareCents: 0 }));
     } else {
@@ -339,8 +399,11 @@ export async function scanJiraProjectInitiatives(options: ScanOptions, api: Prod
   const costSourceByIssue: Record<string, string> = {};
   const bySource = new Map<string, string[]>();
   const unassigned: string[] = [];
+  const pointsFromDescription: string[] = [];
   const initiatives: InitiativeSpec[] = issues.map((i) => {
-    const prio = (i.fields.priority?.name ?? '').toLowerCase();
+    const prioName = (i.fields.priority?.name ?? '').trim();
+    const prio = prioName.toLowerCase();
+    const facts = factsByIssue.get(i.key)!;
     const dollars = dollarField ? numberField(i.fields[dollarField.id]) : null;
     const points = pointsField ? numberField(i.fields[pointsField.id]) : null;
     let costCents: number;
@@ -348,44 +411,71 @@ export async function scanJiraProjectInitiatives(options: ScanOptions, api: Prod
     if (dollars !== null) {
       costCents = Math.round(dollars * 100);
       source = `the "${dollarField!.name}" field`;
+    } else if (facts.costCents !== null) {
+      costCents = facts.costCents;
+      source = `DESCRIPTION:the "${facts.costLabel}" line in the description`;
     } else if (points !== null) {
       costCents = Math.round(points * DOLLARS_PER_STORY_POINT * 100);
       source = `${pointsField!.name} at $${DOLLARS_PER_STORY_POINT.toLocaleString('en-US')} per point`;
+    } else if (PRIORITY_COST_DOLLARS[prio] !== undefined) {
+      costCents = PRIORITY_COST_DOLLARS[prio]! * 100;
+      source = 'priority (a placeholder cost)';
     } else {
-      costCents = (PRIORITY_COST_DOLLARS[prio] ?? DEFAULT_COST_DOLLARS) * 100;
-      source = prio ? 'priority (a placeholder cost)' : 'a default placeholder cost';
+      costCents = DEFAULT_COST_DOLLARS * 100;
+      source = prio
+        ? `a default placeholder cost of $${DEFAULT_COST_DOLLARS.toLocaleString('en-US')} (priority "${prioName.slice(0, 40)}" is not one Cutline knows)`
+        : `a default placeholder cost of $${DEFAULT_COST_DOLLARS.toLocaleString('en-US')}`;
     }
     costCents = Math.min(MAX_CENTS, Math.max(100, costCents));
     costSourceByIssue[i.key] = source;
     if (!bySource.has(source)) bySource.set(source, []);
     bySource.get(source)!.push(i.key);
 
+    const deptOf = (n: string) => deptByName.get(n.trim().toLowerCase());
     const teamNames = [
       ...(i.fields.components ?? []).map((c) => c.name ?? ''),
-      ...(i.fields.labels ?? []).map((l) => teamLabel(l) ?? l),
+      ...(facts.owningTeam ? [facts.owningTeam] : (i.fields.labels ?? []).map((l) => teamLabel(l) ?? l)),
     ];
-    const matched = [...new Set(teamNames.map((n) => deptByName.get(n.trim().toLowerCase())).filter((d): d is string => !!d))];
+    const matched = [...new Set(teamNames.map(deptOf).filter((d): d is string => !!d))];
     const weight = PRIORITY_POINTS[prio] ?? DEFAULT_PRIORITY_POINTS;
     const owners = matched.length > 0 ? matched : departments.map((d) => d.id);
-    if (matched.length === 0) unassigned.push(i.key);
+    const owner = (facts.owningTeam ? deptOf(facts.owningTeam) : undefined) ?? owners[0]!;
+    const fromLine = facts.teamPoints
+      .map((t) => [deptOf(t.name), t.points] as const)
+      .filter((e): e is readonly [string, number] => !!e[0] && e[1] > 0);
+    const useLine = facts.teamPointsGiven && (fromLine.length > 0 || facts.teamPoints.length === 0);
+    if (useLine) pointsFromDescription.push(i.key);
+    else if (matched.length === 0) unassigned.push(i.key);
     return {
       id: i.key,
       issueKey: i.key,
       title: (i.fields.summary ?? i.key).slice(0, 255),
-      primaryDepartmentId: owners[0]!,
+      primaryDepartmentId: owner,
       costCents,
       blockedByIds: [...blockedBy.get(i.key)!].sort(),
-      rawDepartmentPoints: Object.fromEntries(owners.map((d) => [d, weight])),
+      rawDepartmentPoints: useLine ? Object.fromEntries(fromLine) : Object.fromEntries(owners.map((d) => [d, weight])),
     };
   });
+  const list = (ks: string[]) => `${ks.slice(0, 12).join(', ')}${ks.length > 12 ? ', ...' : ''}`;
   for (const [source, ks] of bySource) {
     if (source.startsWith('the "')) continue;
-    warnings.push(`Cost for ${ks.length} work item(s) was estimated from ${source}: ${ks.slice(0, 12).join(', ')}${ks.length > 12 ? ', ...' : ''}. Edit these before deciding.`);
+    if (source.startsWith('DESCRIPTION:')) {
+      warnings.push(`Cost for ${ks.length} work item(s) was read from ${source.slice('DESCRIPTION:'.length)}: ${list(ks)}.`);
+      continue;
+    }
+    warnings.push(`Cost for ${ks.length} work item(s) was estimated from ${source}: ${list(ks)}. Edit these before deciding.`);
   }
+  for (const k of Object.keys(costSourceByIssue)) costSourceByIssue[k] = costSourceByIssue[k]!.replace(/^DESCRIPTION:/, '');
   if (unassigned.length > 0) {
     warnings.push(`No team matched ${unassigned.length} work item(s), so every team starts with points on them: ${unassigned.slice(0, 12).join(', ')}${unassigned.length > 12 ? ', ...' : ''}.`);
   }
-  warnings.push('Starting points come from Jira priority (Highest 5 down to Lowest 1) for each matching team, until teams cast their own ballots.');
+  if (pointsFromDescription.length === initiatives.length) {
+    warnings.push(`Starting points for all ${initiatives.length} work item(s) come from the "Team points:" line in the description, until teams cast their own ballots.`);
+  } else if (pointsFromDescription.length > 0) {
+    warnings.push(`Starting points for ${pointsFromDescription.length} work item(s) come from the "Team points:" line in the description; the rest come from Jira priority (Highest 5 down to Lowest 1) for each matching team, until teams cast their own ballots.`);
+  } else {
+    warnings.push('Starting points come from Jira priority (Highest 5 down to Lowest 1) for each matching team, until teams cast their own ballots.');
+  }
 
   let round: PlanningRound = {
     roundId: `live-${projectKey}`,
@@ -425,9 +515,16 @@ export interface SeedOutcome {
 
 function sampleDescription(x: InitiativeSpec, round: PlanningRound): { type: 'doc'; version: 1; content: AdfNode[] } {
   const team = round.departments.find((d) => d.id === x.primaryDepartmentId)?.name ?? x.primaryDepartmentId;
+  const points = round.departments
+    .filter((d) => (x.rawDepartmentPoints[d.id] ?? 0) > 0)
+    .map((d) => `${d.name} ${x.rawDepartmentPoints[d.id]}`);
   return adfDocument(
     paragraph(`Sample epic created by Cutline from the "${getPreset(round.presetId ?? '')?.title ?? round.title}" example. The numbers are made up for demos.`),
-    bulletList([`Owning team: ${team}`, `Estimated cost: ${formatCentsExact(x.costCents)}`]),
+    bulletList([
+      `Owning team: ${team}`,
+      `Estimated cost: ${formatCentsExact(x.costCents)}`,
+      `Team points: ${points.length > 0 ? points.join(', ') : 'none'}`,
+    ]),
   );
 }
 
@@ -472,7 +569,7 @@ export async function seedSampleInitiativesToJira(
             issuetype: { id: t.id },
             summary: `${x.title} (${x.issueKey})`,
             description: sampleDescription(x, preset),
-            labels: [SAMPLE_LABEL, `team:${team.id.toLowerCase()}`],
+            labels: [SAMPLE_LABEL, `team:${team.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`],
           },
         },
       });
@@ -586,9 +683,11 @@ export function buildSyncComment(
     else body.push(paragraph('Cost: $0.00 (no team cost split needed).'));
     if (funded.pulledInAsBlockerFor.length > 0) body.push(paragraph(`Funded because ${funded.pulledInAsBlockerFor.join(', ')} needs it first.`));
   } else if (cf?.status === 'TRIM_AVAILABLE') {
+    const share = Math.round((100 * cf.requiredTrimCents!) / (cf.requiredTrimCents! + cf.maxFundableCostCents!));
     body.push(
       paragraph(
-        `It makes the cutline if its scope is trimmed by ${formatCentsExact(cf.requiredTrimCents!)}, to ${formatCentsExact(cf.maxFundableCostCents!)} or less.`,
+        `It makes the cutline if its scope is trimmed by ${formatCentsExact(cf.requiredTrimCents!)}, to ${formatCentsExact(cf.maxFundableCostCents!)} or less.` +
+          (share > 50 ? ` That is ${share}% of its cost; in practice this means deferring it unless the budget grows.` : ''),
       ),
     );
   } else if (cf) {

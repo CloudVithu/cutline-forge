@@ -67,6 +67,11 @@ export type PlanReply = Partial<EvalBundle> & {
   canUndo?: boolean;
   warnings?: string[];
   notes?: string[];
+  /** Set when the action changed Jira or Confluence; Cutline's Undo cannot reverse that. */
+  writesOutsideCutline?: boolean;
+  /** On undo: where the restored working copy came from, and its project. */
+  origin?: string;
+  projectKey?: string | null;
 };
 
 export interface ActionReply {

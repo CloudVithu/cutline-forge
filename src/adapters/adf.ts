@@ -71,6 +71,22 @@ export function nodeText(node: AdfNode | undefined): string {
   return parts.join(node.type === 'paragraph' ? '' : ' ');
 }
 
+/** The text of every paragraph and heading in the document, one line each, in order. */
+export function adfLines(root: AdfNode | undefined): string[] {
+  const out: string[] = [];
+  const walk = (n: AdfNode | undefined): void => {
+    if (!n) return;
+    if (n.type === 'paragraph' || n.type === 'heading') {
+      const line = nodeText(n).trim();
+      if (line !== '') out.push(line);
+      return;
+    }
+    for (const c of n.content ?? []) walk(c);
+  };
+  walk(root);
+  return out;
+}
+
 /** Every table in the document, as rows of plain-text cells (first row first). */
 export function extractTables(root: AdfNode): string[][][] {
   const out: string[][][] = [];

@@ -32,7 +32,7 @@ export const api = {
   sync: (projectKey?: string) =>
     call<Reply & { results?: { issueKey: string; error: string | null }[] }>('syncCutlineToJira', projectKey ? { projectKey, confirm: true } : { confirm: true }),
   publish: (params: { spaceId: string; title: string; existingPageId?: string; parentPageId?: string; projectKey?: string }) =>
-    call<Reply & { pageId?: string; version?: number; webui?: string | null }>('publishToConfluence', { ...params, confirm: true }),
+    call<Reply & { pageId?: string; version?: number; webui?: string | null; url?: string | null }>('publishToConfluence', { ...params, confirm: true }),
   deleteMine: () => call<Reply>('deleteMyWorkingData'),
   simulate: (budgetChangePercent: number) => call<ActionReply>('simulate', { budgetChangePercent }),
 };

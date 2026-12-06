@@ -55,6 +55,7 @@ modules:
         - "What gets funded?" or a different total budget: evaluate-cutline-round.
         - "What if the budget is cut or raised by N percent?": simulate-budget-shock with budgetChangePercent (negative for a cut).
         - "Why is EPIC-1 not funded?" or "How can EPIC-1 make the cut?": explain-epic-funding with its issue key.
+        - When you explain why an epic is not funded, give the reason in the action's summary in its own terms, including the owning team's fair share, what it already spent on other funded epics, and what was left. Do not reword it as "the cost exceeds the fair share" unless the summary says so.
       conversationStarters:
         - "Load the Q3 six-team planning example and compare against naive voting"
         - "What drops below the cutline if the budget shrinks by 15 percent?"

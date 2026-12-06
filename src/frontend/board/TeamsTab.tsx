@@ -3,7 +3,7 @@ import { formatCentsExact } from '../../engine/money';
 import type { CutlineAllocationResult, PlanningRound } from '../../types/cutline';
 import type { BootstrapState, PlanReply } from '../shared/types';
 import { teamClass } from '../shared/teams';
-import { fmt } from './derive';
+import { fmt, fmtPoints } from './derive';
 
 interface Props {
   round: PlanningRound;
@@ -87,7 +87,7 @@ export function TeamsTab({ round, result, origin, projectKey, project, busy, onU
           ))}
         </div>
         <p className="soft teamline">
-          <strong>{team.name}</strong> has a fair share of <span className="money">{fmt(team.budgetShareCents)}</span> and gave {totalPoints} priority points in total.
+          <strong>{team.name}</strong> has a fair share of <span className="money">{fmt(team.budgetShareCents)}</span> and gave {fmtPoints(totalPoints)} priority points in total.
           {round.normalizeBallots ? ' Points are scaled so every team has the same total say.' : ' Points are used as entered (normalization is off).'}
         </p>
       </div>
@@ -126,7 +126,7 @@ export function TeamsTab({ round, result, origin, projectKey, project, busy, onU
           </table>
           <div className="row">
             <button className="primary" disabled={busy || !changed} onClick={() => onUpdate({ departmentPoints: { [team.id]: draftPoints } }, `${team.name}'s points were updated on your copy.`)}>
-              Save {team.name} points
+              Try {team.name} points on my copy
             </button>
             <button disabled={busy || totalPoints === 0} onClick={testInflation}>
               Test 10x score inflation
@@ -141,7 +141,7 @@ export function TeamsTab({ round, result, origin, projectKey, project, busy, onU
             {canOfficial ? (
               <>
                 <p className="soft">
-                  Saves {team.name}'s points above as your signed-in ballot on the shared {projectKey} cutline. For each team, the most recent ballot counts.
+                  Submits the {team.name} points typed in the table as your signed-in ballot on the shared {projectKey} cutline. You do not need to save them first. For each team, the most recent ballot counts.
                 </p>
                 <button className="primary" disabled={busy} onClick={() => onBallot(projectKey!, team.id, draftPoints)}>
                   Submit {team.name} ballot to {projectKey}
